@@ -25,7 +25,7 @@ export async function mountPayer(el, { getInvoice, ensureInvoice, onPayStart, ap
   }
 
   let mod;
-  try { mod = await import('./payer-bundle.js'); }
+  try { mod = await import('./payer-bundle.js?v=20261202'); }
   catch (e) { return err(L('Wallet bundle failed to load: ', 'Bundle wallet gagal dimuat: ') + e.message); }
 
   const wallet = mod.createWallet({

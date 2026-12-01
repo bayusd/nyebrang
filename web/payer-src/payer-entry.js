@@ -83,7 +83,7 @@ export function createWallet({ apiBase = '', onEvent = () => {} }) {
       config = await fetch(apiBase + '/api/config').then((r) => r.json());
       const yaml = TEMPLATE
         .replace('__BOOTNODE__', config.lspMultiaddr)
-        .replace('__RPC_URL__', `${location.origin}${apiBase}/ckb-rpc`);
+        .replace('__RPC_URL__', `${apiBase ? apiBase : location.origin}/ckb-rpc`);
       const keys = loadKeys();
       fiber = new Fiber();
       await fiber.start(yaml, keys.fiber, keys.ckb, undefined, 'warn', DB_PREFIX);
@@ -124,6 +124,14 @@ export function createWallet({ apiBase = '', onEvent = () => {} }) {
     },
     async openChannel(fundingCkb) {
       emit('channel-opening', { fundingCkb });
+      // Re-fetch config + re-dial: the LSP host may have rotated since wallet start
+      // (free-hosting tunnels rotate; a stale multiaddr would dial a dead host).
+      try {
+        const fresh = await (await fetch(apiBase + '/api/config')).json();
+        if (fresh?.lspMultiaddr && fresh.lspMultiaddr !== config.lspMultiaddr) config = fresh;
+        await fiber.connectPeer({ address: config.lspMultiaddr, save: true }).catch(() => {});
+        await sleep(3000);
+      } catch {}
       const res = await fiber.openChannel({
         pubkey: config.lspPubkey,
         funding_amount: '0x' + (BigInt(fundingCkb) * SHANNON).toString(16),
@@ -153,6 +161,7 @@ export function createWallet({ apiBase = '', onEvent = () => {} }) {
     },
     async pay(invoiceAddress) {
       emit('paying');
+      try { await fiber.connectPeer({ address: config.lspMultiaddr, save: true }).catch(() => {}); await sleep(2000); } catch {}
       const sent = await fiber.sendPayment({ invoice: invoiceAddress });
       const hash = sent?.payment_hash;
       const t = Date.now();

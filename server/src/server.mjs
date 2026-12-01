@@ -170,7 +170,7 @@ const server = createServer(async (req, res) => {
       const r = await fetch(upstream, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const text = await r.text();
       console.log(`[ckb-rpc] ${body.method} ${r.status} ${Date.now() - t0}ms`);
-      res.writeHead(r.status, { 'Content-Type': 'application/json' });
+      res.writeHead(r.status, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type, Authorization', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS' });
       return res.end(text);
     }
     if (!path.startsWith('/api/')) return serveStatic(req, res, path);
