@@ -118,7 +118,8 @@ async function api(path, opts = {}) {
     return j;
   };
   let lastErr;
-  for (let i = 0; i < 4; i++) {
+  const maxAttempts = (opts.method && opts.method !== 'GET') ? 1 : 16;
+  for (let i = 0; i < maxAttempts; i++) {
     try { return await attempt(API); }
     catch (e) {
       lastErr = e;
@@ -303,7 +304,7 @@ async function viewPay(sellerSlug, linkSlug) {
     const box = document.getElementById('browserWallet');
     box.innerHTML = `<div class="wallet-box"><h4>🌐 ${t('payBrowser')}</h4><p class="hint">${t('browserNote')}</p><div id="walletMount"><p class="muted">${t('loading')}</p></div></div>`;
     try {
-      const mod = await import('./payer.js?v=20261202f');
+      const mod = await import('./payer.js?v=20261202g');
       await mod.mountPayer(document.getElementById('walletMount'), {
         getInvoice: () => invoice,
         ensureInvoice: async () => { if (!invoice) await loadInvoice(link.kind === 'tip' ? Number(document.getElementById('tipAmt').value || 1) : null); return invoice; },
