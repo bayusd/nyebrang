@@ -106,28 +106,31 @@ async function api(path, opts = {}) {
   const attempt = async (base) => {
     const r = await fetch(base + path, {
       method: opts.method || 'GET',
-      headers: { 'Content-Type': 'application/json', ...(opts.auth && token ? { Authorization: `Bearer ${token}` } : {}) },
+      // No Content-Type on bodyless requests: keeps GETs "simple" (no CORS
+      // preflight), which matters when the API tunnel rotates frequently.
+      headers: { ...(opts.body ? { 'Content-Type': 'application/json' } : {}), ...(opts.auth && token ? { Authorization: `Bearer ${token}` } : {}) },
       body: opts.body ? JSON.stringify(opts.body) : undefined,
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
     return j;
   };
-  try { return await attempt(API); }
-  catch (e) {
-    // Split hosting: the API tunnel may have rotated — re-resolve and retry once.
-    if (window.NYEBRANG_API) {
-      try {
-        const p = await (await fetch('https://raw.githubusercontent.com/bayusd/nyebrang/gh-pages/api-base.json?t=' + Date.now())).json();
-        if (p?.api && p.api.replace(/\/$/, '') !== API) {
-          API = p.api.replace(/\/$/, '');
-          window.NYEBRANG_API = API;
-          return await attempt(API);
-        }
-      } catch {}
+  let lastErr;
+  for (let i = 0; i < 4; i++) {
+    try { return await attempt(API); }
+    catch (e) {
+      lastErr = e;
+      // Split hosting: the API tunnel may have rotated — re-resolve and retry.
+      if (window.NYEBRANG_API) {
+        try {
+          const p = await (await fetch('https://raw.githubusercontent.com/bayusd/nyebrang/gh-pages/api-base.json?t=' + Date.now())).json();
+          if (p?.api) { API = p.api.replace(/\/$/, ''); window.NYEBRANG_API = API; }
+        } catch {}
+      }
+      await new Promise((r) => setTimeout(r, 3000));
     }
-    throw e;
   }
+  throw lastErr;
 }
 function qrSvg(text, size = 260) {
   try {
