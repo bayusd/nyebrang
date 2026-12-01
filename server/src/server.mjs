@@ -181,6 +181,7 @@ const server = createServer(async (req, res) => {
       const peerId = process.env.LSP_PEER_ID || 'QmQgti7Xwy8ckUAirpzLHWw7kRd4HyVysEVcDiLTGy3cXi';
       return json(res, 200, {
         network: 'testnet', lspPubkey: info?.pubkey, lspWsUrl: LSP_WS_URL,
+        ckbRpcUrl: process.env.CKB_RPC_PUBLIC_URL || 'https://testnet.ckb.dev/rpc',
         lspPeerId: peerId,
         lspMultiaddr: process.env.LSP_MULTIADDR || `/ip4/127.0.0.1/tcp/8228/ws/p2p/${peerId}`,
         demoPayer: true, feeBps: FEE_BPS, rates,

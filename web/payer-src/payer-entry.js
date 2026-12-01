@@ -63,7 +63,8 @@ export function createWallet({ apiBase = '', onEvent = () => {} }) {
   const emit = (stage, data = {}) => onEvent(stage, data);
 
   async function ckbRpc(method, params) {
-    const r = await fetch(apiBase + '/ckb-rpc', {
+    const url = config?.ckbRpcUrl || (apiBase + '/ckb-rpc');
+    const r = await fetch(url, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id: 1, jsonrpc: '2.0', method, params }),
     });
@@ -80,10 +81,21 @@ export function createWallet({ apiBase = '', onEvent = () => {} }) {
       if (fiber) return info;
       if (!globalThis.crossOriginIsolated) throw new Error('not-isolated');
       emit('starting');
-      config = await fetch(apiBase + '/api/config').then((r) => r.json());
+      // Config fetch rides the API tunnel (rotates) — retry with re-resolution.
+      for (let i = 0; ; i++) {
+        try {
+          if (apiBase && i > 0) {
+            const p = await (await fetch('https://raw.githubusercontent.com/bayusd/nyebrang/gh-pages/api-base.json?t=' + Date.now())).json().catch(() => null);
+            if (p?.api) apiBase = p.api.replace(/\/$/, '');
+          }
+          config = await fetch(apiBase + '/api/config').then((r) => r.json());
+          if (config?.lspMultiaddr) break;
+          throw new Error('bad config');
+        } catch (e) { if (i >= 15) throw e; await sleep(3000); }
+      }
       const yaml = TEMPLATE
         .replace('__BOOTNODE__', config.lspMultiaddr)
-        .replace('__RPC_URL__', `${apiBase ? apiBase : location.origin}/ckb-rpc`);
+        .replace('__RPC_URL__', config.ckbRpcUrl || `${apiBase ? apiBase : location.origin}/ckb-rpc`);
       const keys = loadKeys();
       fiber = new Fiber();
       await fiber.start(yaml, keys.fiber, keys.ckb, undefined, 'warn', DB_PREFIX);
