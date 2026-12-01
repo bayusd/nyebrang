@@ -113,11 +113,11 @@ EOF
 log "PUBLIC-URL.txt: $WEB_URL (web=$WEB_CODE ws=$WS_CODE)"
 # Point the GitHub Pages frontend at this API host (stable judge URL: bayusd.github.io/nyebrang)
 if [ ! -e /tmp/ghpages/.git ]; then
-  (cd "$FH/nyebrang" && git fetch -q origin gh-pages && git worktree add -q /tmp/ghpages gh-pages) >>"$LOG" 2>&1 || true
+  (cd "$FH/nyebrang" && git fetch -q origin gh-pages && git worktree add -q /tmp/ghpages gh-pages) >>"$FREE/start-free.log" 2>&1 || true
 fi
 if [ -e /tmp/ghpages/.git ]; then
   printf '{"api":"%s","updated":"%s"}\n' "$WEB_URL" "$(date -u +%FT%TZ)" > /tmp/ghpages/api-base.json
-  (cd /tmp/ghpages && git add api-base.json && git commit -q -m "api pointer: $WEB_URL" && git push -q origin gh-pages) >>"$LOG" 2>&1 \
+  (cd /tmp/ghpages && git add api-base.json && git commit -q -m "api pointer: $WEB_URL" && git push -q origin gh-pages) >>"$FREE/start-free.log" 2>&1 \
     && log "pages api-base.json -> $WEB_URL" || log "pages pointer push failed (non-fatal)"
 fi
 [ "$WEB_CODE" = "200" ] && [ "$WS_CODE" = "101" ]
