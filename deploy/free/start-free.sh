@@ -96,6 +96,17 @@ if [ -n "$HOST" ] && [ "$CUR_MA" != "$WANT_MA" ]; then
   log "API restarted with $WANT_MA"
 fi
 
+# 5b) Push the API pointer immediately (before verify) — tunnel lifetimes are
+# short; every second of pointer latency eats the usable window.
+if [ ! -e /tmp/ghpages/.git ]; then
+  (cd "$FH/nyebrang" && git worktree prune && git fetch -q origin gh-pages && git worktree add -q /tmp/ghpages gh-pages) >>"$FREE/start-free.log" 2>&1 || true
+fi
+if [ -e /tmp/ghpages/.git ] && [ -n "$HOST" ]; then
+  printf '{"api":"%s","updated":"%s"}\n' "$WEB_URL" "$(date -u +%FT%TZ)" > /tmp/ghpages/api-base.json
+  (cd /tmp/ghpages && git add api-base.json && git commit -q -m "api pointer: $WEB_URL" && git push -q origin gh-pages) >>"$FREE/start-free.log" 2>&1 \
+    && log "pages api-base.json -> $WEB_URL" || log "pages pointer push failed (non-fatal)"
+fi
+
 # 6) Verify public surface (web 200 via tunnel; WS 101 via local proxy — VM-side
 # tunnel WS checks are invalid behind the egress MITM, see tunnel_alive note)
 WEB_CODE=$(curl -s -m 15 -o /dev/null -w '%{http_code}' "$WEB_URL/" 2>/dev/null)
@@ -115,14 +126,5 @@ log "PUBLIC-URL.txt: $WEB_URL (web=$WEB_CODE ws=$WS_CODE)"
 if [ ! -f "$FREE/watchdog-loop.pid" ] || ! kill -0 "$(cat "$FREE/watchdog-loop.pid" 2>/dev/null)" 2>/dev/null; then
   (nohup bash "$FREE/watchdog-loop.sh" >/dev/null 2>&1 &)
   log "watchdog-loop started"
-fi
-# Point the GitHub Pages frontend at this API host (stable judge URL: bayusd.github.io/nyebrang)
-if [ ! -e /tmp/ghpages/.git ]; then
-  (cd "$FH/nyebrang" && git worktree prune && git fetch -q origin gh-pages && git worktree add -q /tmp/ghpages gh-pages) >>"$FREE/start-free.log" 2>&1 || true
-fi
-if [ -e /tmp/ghpages/.git ]; then
-  printf '{"api":"%s","updated":"%s"}\n' "$WEB_URL" "$(date -u +%FT%TZ)" > /tmp/ghpages/api-base.json
-  (cd /tmp/ghpages && git add api-base.json && git commit -q -m "api pointer: $WEB_URL" && git push -q origin gh-pages) >>"$FREE/start-free.log" 2>&1 \
-    && log "pages api-base.json -> $WEB_URL" || log "pages pointer push failed (non-fatal)"
 fi
 [ "$WEB_CODE" = "200" ] && [ "$WS_CODE" = "101" ]
