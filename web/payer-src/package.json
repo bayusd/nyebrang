@@ -1,0 +1,14 @@
+{
+  "name": "nyebrang-payer",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild payer-entry.js --bundle --format=esm --target=es2022 --loader:.yml=text --outfile=../payer-bundle.js"
+  },
+  "dependencies": {
+    "@nervosnetwork/fiber-js": "0.10.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0"
+  }
+}

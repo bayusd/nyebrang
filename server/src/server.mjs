@@ -151,14 +151,24 @@ const server = createServer(async (req, res) => {
   const path = url.pathname;
   if (req.method === 'OPTIONS') return json(res, 204, {});
   try {
+    if (path === '/ckb-rpc' && req.method === 'POST') {
+      const body = await readBody(req);
+      const upstream = process.env.CKB_RPC_URL || 'https://testnet.ckb.dev/rpc';
+      const r = await fetch(upstream, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const text = await r.text();
+      res.writeHead(r.status, { 'Content-Type': 'application/json' });
+      return res.end(text);
+    }
     if (!path.startsWith('/api/')) return serveStatic(req, res, path);
     const rates = await getRates();
 
     if (path === '/api/config') {
       const info = await lsp.nodeInfo().catch(() => lspInfo);
+      const peerId = process.env.LSP_PEER_ID || 'QmQgti7Xwy8ckUAirpzLHWw7kRd4HyVysEVcDiLTGy3cXi';
       return json(res, 200, {
         network: 'testnet', lspPubkey: info?.pubkey, lspWsUrl: LSP_WS_URL,
-        lspPeerId: process.env.LSP_PEER_ID || 'QmQgti7Xwy8ckUAirpzLHWw7kRd4HyVysEVcDiLTGy3cXi',
+        lspPeerId: peerId,
+        lspMultiaddr: process.env.LSP_MULTIADDR || `/ip4/127.0.0.1/tcp/8228/ws/p2p/${peerId}`,
         demoPayer: true, feeBps: FEE_BPS, rates,
       });
     }

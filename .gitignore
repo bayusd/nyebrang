@@ -4,3 +4,6 @@ node_modules/
 *.log
 *-key.json
 .env
+web/payer-bundle.js
+web/payer-src/node_modules/
+web/payer-src/package-lock.json
