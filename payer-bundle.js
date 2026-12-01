@@ -3995,6 +3995,10 @@ function createWallet({ apiBase = "", onEvent = () => {
     async openChannel(fundingCkb) {
       emit("channel-opening", { fundingCkb });
       try {
+        if (apiBase) {
+          const p2 = await (await fetch("api-base.json", { cache: "no-store" })).json().catch(() => null);
+          if (p2?.api) apiBase = p2.api.replace(/\/$/, "");
+        }
         const fresh = await (await fetch(apiBase + "/api/config")).json();
         if (fresh?.lspMultiaddr && fresh.lspMultiaddr !== config.lspMultiaddr) config = fresh;
         await fiber.connectPeer({ address: config.lspMultiaddr, save: true }).catch(() => {

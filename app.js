@@ -1,5 +1,5 @@
 // Nyebrang SPA — payment links settled on Fiber Network (testnet demo).
-const API = window.NYEBRANG_API || '';
+let API = window.NYEBRANG_API || '';
 const app = document.getElementById('app');
 
 const STR = {
@@ -103,14 +103,31 @@ function toast(msg) {
 }
 async function api(path, opts = {}) {
   const token = localStorage.getItem('nyebrang-token');
-  const r = await fetch(API + path, {
-    method: opts.method || 'GET',
-    headers: { 'Content-Type': 'application/json', ...(opts.auth && token ? { Authorization: `Bearer ${token}` } : {}) },
-    body: opts.body ? JSON.stringify(opts.body) : undefined,
-  });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
-  return j;
+  const attempt = async (base) => {
+    const r = await fetch(base + path, {
+      method: opts.method || 'GET',
+      headers: { 'Content-Type': 'application/json', ...(opts.auth && token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+    return j;
+  };
+  try { return await attempt(API); }
+  catch (e) {
+    // Split hosting: the API tunnel may have rotated — re-resolve and retry once.
+    if (window.NYEBRANG_API) {
+      try {
+        const p = await (await fetch('api-base.json', { cache: 'no-store' })).json();
+        if (p?.api && p.api.replace(/\/$/, '') !== API) {
+          API = p.api.replace(/\/$/, '');
+          window.NYEBRANG_API = API;
+          return await attempt(API);
+        }
+      } catch {}
+    }
+    throw e;
+  }
 }
 function qrSvg(text, size = 260) {
   try {
