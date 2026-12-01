@@ -86,7 +86,7 @@ export function createWallet({ apiBase = '', onEvent = () => {} }) {
         .replace('__RPC_URL__', `${location.origin}${apiBase}/ckb-rpc`);
       const keys = loadKeys();
       fiber = new Fiber();
-      await fiber.start(yaml, keys.fiber, keys.ckb, undefined, 'info', DB_PREFIX);
+      await fiber.start(yaml, keys.fiber, keys.ckb, undefined, 'warn', DB_PREFIX);
       info = await fiber.nodeInfo();
       emit('started', { pubkey: info.pubkey, fresh: keys.fresh, address: this.address() });
       // Dial the LSP (bootnode may already do it; connectPeer is idempotent-ish).
@@ -146,6 +146,10 @@ export function createWallet({ apiBase = '', onEvent = () => {} }) {
         await sleep(5000);
       }
       throw new Error('channel-timeout');
+    },
+    async abandonChannel(channelId) {
+      await fiber.abandonChannel({ channel_id: channelId });
+      emit('channel-abandoned', { channelId });
     },
     async pay(invoiceAddress) {
       emit('paying');

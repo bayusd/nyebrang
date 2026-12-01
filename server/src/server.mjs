@@ -18,7 +18,7 @@ import { initPayout, payoutBalanceCkb, sendCkb, waitCommitted, getPayoutAddress 
 const proxy = process.env.https_proxy || process.env.HTTPS_PROXY;
 if (proxy) {
   const { ProxyAgent, setGlobalDispatcher } = await import('undici');
-  setGlobalDispatcher(new ProxyAgent(proxy, { connections: 2 }));
+  setGlobalDispatcher(new ProxyAgent(proxy, { connections: 16 }));
 }
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -154,8 +154,10 @@ const server = createServer(async (req, res) => {
     if (path === '/ckb-rpc' && req.method === 'POST') {
       const body = await readBody(req);
       const upstream = process.env.CKB_RPC_URL || 'https://testnet.ckb.dev/rpc';
+      const t0 = Date.now();
       const r = await fetch(upstream, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const text = await r.text();
+      console.log(`[ckb-rpc] ${body.method} ${r.status} ${Date.now() - t0}ms`);
       res.writeHead(r.status, { 'Content-Type': 'application/json' });
       return res.end(text);
     }

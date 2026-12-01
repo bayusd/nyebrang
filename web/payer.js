@@ -2,7 +2,7 @@
 // The 16 MB fiber-js bundle (payer-bundle.js) lazy-loads on first use.
 const FAUCET = 'https://faucet.nervos.org/';
 
-export async function mountPayer(el, { getInvoice, ensureInvoice, api, lang }) {
+export async function mountPayer(el, { getInvoice, ensureInvoice, onPayStart, api, lang }) {
   const L = (en, id) => (lang === 'id' ? id : en);
   el.innerHTML = `
     <div class="wallet-steps">
@@ -62,8 +62,19 @@ export async function mountPayer(el, { getInvoice, ensureInvoice, api, lang }) {
       return;
     }
     if (ch && ch.state?.state_name !== 'ChannelReady') {
-      setStep(3, ch.state?.state_name + '…');
-      body.innerHTML = `<p class="muted">${L('Channel is opening — keep this tab open (usually 2–3 minutes).', 'Channel sedang dibuka — biarkan tab ini terbuka (biasanya 2–3 menit).')}</p>`;
+      const state = ch.state?.state_name;
+      setStep(3, state + '…');
+      if (wallet._stuckState !== state) { wallet._stuckState = state; wallet._stuckSince = Date.now(); }
+      const stuck = Date.now() - (wallet._stuckSince || 0) > 180000;
+      body.innerHTML = `<p class="muted">${L('Channel is opening — keep this tab open (usually 2–3 minutes).', 'Channel sedang dibuka — biarkan tab ini terbuka (biasanya 2–3 menit).')}</p>
+        ${stuck ? `<div class="held-box">${L('This channel looks stuck (no progress for 3+ minutes). You can reset it and open a fresh one — your CKB stays in your wallet.', 'Channel ini terlihat macet (tidak ada progres 3+ menit). Anda bisa me-reset dan membuka yang baru — CKB tetap di wallet Anda.')}
+        <div class="share-row"><button class="btn small accent" id="pw-abandon">${L('Reset stuck channel', 'Reset channel macet')}</button></div></div>` : ''}`;
+      const ab = body.querySelector('#pw-abandon');
+      if (ab) ab.onclick = async () => {
+        ab.disabled = true;
+        try { await wallet.abandonChannel(ch.channel_id); wallet._stuckState = null; refreshFunding(); }
+        catch (e) { err(L('Reset failed: ', 'Reset gagal: ') + e.message); }
+      };
       setTimeout(refreshFunding, 6000);
       return;
     }
@@ -97,6 +108,7 @@ export async function mountPayer(el, { getInvoice, ensureInvoice, api, lang }) {
 
   async function doPay() {
     setStep(4, L('sending…', 'mengirim…'));
+    if (onPayStart) onPayStart();
     const btn = body.querySelector('#pw-pay');
     if (btn) btn.disabled = true;
     try {

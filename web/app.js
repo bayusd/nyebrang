@@ -243,7 +243,8 @@ async function viewPay(sellerSlug, linkSlug) {
   </div>`;
 
   let invoice = null;
-  const startedAt = Date.now();
+  let payClickedAt = null;
+  let firstChangeAt = null;
   async function loadInvoice(amountUsd = null) {
     const holder = document.getElementById('qrHolder');
     try {
@@ -269,6 +270,7 @@ async function viewPay(sellerSlug, linkSlug) {
   };
   document.getElementById('btnDemo').onclick = async (e) => {
     e.target.disabled = true;
+    payClickedAt = Date.now();
     try {
       if (!invoice) await loadInvoice(link.kind === 'tip' ? Number(document.getElementById('tipAmt').value || 1) : null);
       await api('/api/demo/pay', { method: 'POST', body: { linkId: link.id } });
@@ -283,6 +285,7 @@ async function viewPay(sellerSlug, linkSlug) {
       await mod.mountPayer(document.getElementById('walletMount'), {
         getInvoice: () => invoice,
         ensureInvoice: async () => { if (!invoice) await loadInvoice(link.kind === 'tip' ? Number(document.getElementById('tipAmt').value || 1) : null); return invoice; },
+        onPayStart: () => { payClickedAt = Date.now(); },
         api, lang,
       });
     } catch (err) {
@@ -304,7 +307,8 @@ async function viewPay(sellerSlug, linkSlug) {
       if (s.status === 'Paid') {
         stopPoll();
         pill.className = 'status-pill paid'; txt.textContent = t('settled');
-        const secs = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+        const from = payClickedAt || firstChangeAt || Date.now();
+        const secs = Math.max(1, Math.round((Date.now() - from) / 1000));
         const resultEl = document.getElementById('payResult');
         if (!resultEl) return;
         resultEl.innerHTML = `
@@ -320,6 +324,7 @@ async function viewPay(sellerSlug, linkSlug) {
           </div>
           ${s.delivery ? `<div class="unlock-box"><h3>🔓 ${t('unlockTitle')}</h3><p class="mono">${esc(s.delivery)}</p></div>` : ''}`;
       } else if (s.status === 'Received') {
+        if (!firstChangeAt) firstChangeAt = Date.now();
         pill.className = 'status-pill held'; txt.textContent = t('held');
         const resultEl = document.getElementById('payResult');
         if (resultEl) resultEl.innerHTML = `<div class="held-box"><h3>🛡️ ${t('heldTitle')}</h3><p>${t('heldBody')}</p></div>`;
