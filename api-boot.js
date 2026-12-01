@@ -11,7 +11,7 @@
     if (!r.ok) throw new Error('no same-origin api');
   } catch {
     try {
-      const p = await (await fetch('api-base.json', { cache: 'no-store' })).json();
+      const p = await (await fetch('api-base.json?t=' + Date.now())).json();
       if (p?.api) base = p.api.replace(/\/$/, '');
     } catch {}
   }
