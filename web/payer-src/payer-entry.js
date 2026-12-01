@@ -128,7 +128,7 @@ export function createWallet({ apiBase = '', onEvent = () => {} }) {
       // (free-hosting tunnels rotate; a stale multiaddr would dial a dead host).
       try {
         if (apiBase) {
-          const p = await (await fetch('api-base.json', { cache: 'no-store' })).json().catch(() => null);
+          const p = await (await fetch('api-base.json?t=' + Date.now())).json().catch(() => null);
           if (p?.api) apiBase = p.api.replace(/\/$/, '');
         }
         const fresh = await (await fetch(apiBase + '/api/config')).json();
