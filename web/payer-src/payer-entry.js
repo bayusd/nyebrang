@@ -127,6 +127,10 @@ export function createWallet({ apiBase = '', onEvent = () => {} }) {
       // Re-fetch config + re-dial: the LSP host may have rotated since wallet start
       // (free-hosting tunnels rotate; a stale multiaddr would dial a dead host).
       try {
+        if (apiBase) {
+          const p = await (await fetch('api-base.json', { cache: 'no-store' })).json().catch(() => null);
+          if (p?.api) apiBase = p.api.replace(/\/$/, '');
+        }
         const fresh = await (await fetch(apiBase + '/api/config')).json();
         if (fresh?.lspMultiaddr && fresh.lspMultiaddr !== config.lspMultiaddr) config = fresh;
         await fiber.connectPeer({ address: config.lspMultiaddr, save: true }).catch(() => {});
