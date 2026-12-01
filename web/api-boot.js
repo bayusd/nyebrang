@@ -16,5 +16,5 @@
     } catch {}
   }
   window.NYEBRANG_API = base;
-  await import('./app.js?v=20261202f');
+  await import('./app.js?v=20261202g');
 })();
