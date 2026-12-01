@@ -111,6 +111,11 @@ web-http: $WEB_CODE
 ws-upgrade-http: $WS_CODE
 EOF
 log "PUBLIC-URL.txt: $WEB_URL (web=$WEB_CODE ws=$WS_CODE)"
+# Ensure the fast watchdog loop is running (30s cadence; cron relaunches after VM replacement)
+if [ ! -f "$FREE/watchdog-loop.pid" ] || ! kill -0 "$(cat "$FREE/watchdog-loop.pid" 2>/dev/null)" 2>/dev/null; then
+  (nohup bash "$FREE/watchdog-loop.sh" >/dev/null 2>&1 &)
+  log "watchdog-loop started"
+fi
 # Point the GitHub Pages frontend at this API host (stable judge URL: bayusd.github.io/nyebrang)
 if [ ! -e /tmp/ghpages/.git ]; then
   (cd "$FH/nyebrang" && git fetch -q origin gh-pages && git worktree add -q /tmp/ghpages gh-pages) >>"$FREE/start-free.log" 2>&1 || true
