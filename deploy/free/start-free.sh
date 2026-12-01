@@ -118,7 +118,7 @@ if [ ! -f "$FREE/watchdog-loop.pid" ] || ! kill -0 "$(cat "$FREE/watchdog-loop.p
 fi
 # Point the GitHub Pages frontend at this API host (stable judge URL: bayusd.github.io/nyebrang)
 if [ ! -e /tmp/ghpages/.git ]; then
-  (cd "$FH/nyebrang" && git fetch -q origin gh-pages && git worktree add -q /tmp/ghpages gh-pages) >>"$FREE/start-free.log" 2>&1 || true
+  (cd "$FH/nyebrang" && git worktree prune && git fetch -q origin gh-pages && git worktree add -q /tmp/ghpages gh-pages) >>"$FREE/start-free.log" 2>&1 || true
 fi
 if [ -e /tmp/ghpages/.git ]; then
   printf '{"api":"%s","updated":"%s"}\n' "$WEB_URL" "$(date -u +%FT%TZ)" > /tmp/ghpages/api-base.json
