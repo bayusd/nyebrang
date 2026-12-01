@@ -35,12 +35,13 @@ if [ -n "$NEW_URL" ] && [ "$NEW_URL" != "$WEB_URL" ]; then
   cat > DEMO-LINK.md <<EOF
 # Nyebrang — live demo
 
-**Current demo URL: $NEW_URL**
+**Demo: https://bayusd.github.io/nyebrang/**
 
-Demo store: $NEW_URL/#/s/sari-surf-bali
+Demo store: https://bayusd.github.io/nyebrang/#/s/sari-surf-bali
 
-The demo runs on free hosting, so the URL rotates when the host restarts.
-This file always carries the current URL. Testnet only — no real funds.
+The frontend is hosted on GitHub Pages (stable URL). The Fiber LSP + API run
+on free hosting behind a rotating tunnel; the Pages frontend discovers the
+current API host automatically. Testnet only — no real funds.
 EOF
   if git add DEMO-LINK.md && git commit -q -m "demo link: $NEW_URL" && git push -q origin HEAD 2>>"$FREE/watchdog.log"; then
     log "DEMO-LINK.md pushed: $NEW_URL"
