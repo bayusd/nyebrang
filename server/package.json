@@ -1,0 +1,15 @@
+{
+  "name": "nyebrang-server",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node src/server.mjs",
+    "seed": "node seed.mjs",
+    "test": "node test-flow.mjs"
+  },
+  "dependencies": {
+    "@ckb-ccc/shell": "^1.4.0",
+    "undici": "^8.14.0"
+  }
+}

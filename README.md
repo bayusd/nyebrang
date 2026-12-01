@@ -1,32 +1,58 @@
-# Nyebrang
+# Nyebrang 🌉
 
-**Payment links & QR for Indonesian sellers getting paid from abroad — settled instantly on Fiber Network.**
+**Get paid from abroad. Settled in seconds.**
 
-Nyebrang ("crossing over") lets Indonesian digital sellers, freelancers, and tourism merchants
-create a WhatsApp-shareable payment link or QR. The buyer pays over a Fiber payment channel;
-the seller sees **final settlement in seconds** — not "pending" — in RUSD (RGB++ stablecoin)
-with IDR reference pricing. Digital delivery (files, courses, codes) unlocks automatically on
-payment proof, and sub-$1 micropayments work because channel fees are near zero.
+Nyebrang gives Indonesian sellers a payment link and QR that buyers anywhere can pay
+over [Fiber Network](https://www.fiber.world) (Nervos CKB) — final settlement in
+seconds, 1% fee, no PayPal wait.
 
-## Why
+Built for the **Fiber Network Product Hackathon** ("Show Me the Use Case", CKBoost).
 
-- QRIS taught 42M+ Indonesian merchants to scan-to-pay, but QRIS Cross-Border covers only a
-  handful of corridors — Australia, the US, and the EU are outside it.
-- Stripe is invite-only in Indonesia; PayPal costs >7% all-in on a small sale.
-- Card/PayPal settlement takes days; a Fiber channel payment is final in seconds.
+## The problem
 
-## Status
+Indonesia's QRIS Cross-Border reaches only six corridors (MY/TH/SG/CN + JP/KR).
+Australia — Bali's #1 visitor market — and the US/EU diaspora corridors are outside
+it. Sellers there face PayPal (~7% all-in, days to bank, ID friction) or nothing.
 
-Built for the Fiber Network Product Hackathon (Nervos CKB / CKBoost), Dec 2026.
-Testnet demo: our own Fiber node/LSP + hosted web app. IDR bank off-ramp and buyer fiat
-top-up are partner integrations on the roadmap and are labeled as such in the demo.
+## What works today (testnet)
 
-## Docs
+- **Payment links + QR** priced in USD (IDR shown at live rate)
+- **Instant settlement** on Fiber — seller dashboard flips to *Settled* in seconds
+- **Pay-to-unlock digital delivery** — downloads/codes release only on payment proof
+- **Confirm-first deposits** — Fiber hold invoices keep buyer funds locked until the
+  seller confirms; auto-refund at expiry
+- **Tip jars** with buyer-chosen amounts (Fiber makes $0.10 viable)
+- **Seller dashboard** — balances, settled feed, held payments, CKB withdrawal
+- **Own LSP node** (fnn v0.10.1) with auto-accept channels; public status page
+- **Browser payer wallet** — a real Fiber node (fiber-js WASM) in the page
 
-- [Concept & market research](docs/CONCEPT.md)
-- [Architecture](docs/ARCHITECTURE.md)
-- [Business package](docs/BUSINESS.md)
+Settlement asset in this demo is **testnet CKB**. Production settles **RUSD**
+stablecoin; rupiah bank off-ramp is a licensed-partner roadmap item (see
+[docs/BUSINESS.md](docs/BUSINESS.md)).
 
-## License
+## Run it
 
-MIT
+Prereqs: Node 24+, two fnn v0.10.1 nodes (LSP + payer) — see
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+```bash
+cd server && npm install
+node src/server.mjs        # API + web on :8787
+node seed.mjs              # demo store "Sari Surf Bali"
+```
+
+Open http://127.0.0.1:8787 — try the demo store, pay with the demo payer node or the
+in-browser wallet.
+
+## Layout
+
+- `web/` — static SPA (landing, storefront, pay page, dashboard, LSP status)
+- `server/` — zero-framework Node API: invoices, hold-invoice confirms, fee ledger,
+  CKB payouts (CCC), live rates
+- `docs/BUSINESS.md` — market research, PMF, GTM, roadmap
+- `docs/ARCHITECTURE.md` — system design, Fiber integration notes
+
+## Honesty notes
+
+Testnet demo: no real funds. Demo payer node and seeded store are labeled in the UI.
+Fiat top-up and IDR off-ramp are roadmap/partner items, not implemented.
