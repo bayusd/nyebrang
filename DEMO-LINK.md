@@ -1,9 +1,8 @@
 # Nyebrang — live demo
 
-**Demo: https://bayusd.github.io/nyebrang/**
+**Current demo URL: https://42ca62823376cb.app.lhr.life**
 
-Demo store: https://bayusd.github.io/nyebrang/#/s/sari-surf-bali
+Demo store: https://42ca62823376cb.app.lhr.life/#/s/sari-surf-bali
 
-The frontend is hosted on GitHub Pages (stable URL). The Fiber LSP + API run
-on free hosting behind a rotating tunnel; the Pages frontend discovers the
-current API host automatically. Testnet only — no real funds.
+The demo runs on free hosting, so the URL rotates when the host restarts.
+This file always carries the current URL. Testnet only — no real funds.
