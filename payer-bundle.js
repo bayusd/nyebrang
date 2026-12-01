@@ -3926,7 +3926,8 @@ function createWallet({ apiBase = "", onEvent = () => {
   let fiber = null, info = null, config = null;
   const emit = (stage, data = {}) => onEvent(stage, data);
   async function ckbRpc(method, params) {
-    const r2 = await fetch(apiBase + "/ckb-rpc", {
+    const url = config?.ckbRpcUrl || apiBase + "/ckb-rpc";
+    const r2 = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ id: 1, jsonrpc: "2.0", method, params })
@@ -3949,8 +3950,21 @@ function createWallet({ apiBase = "", onEvent = () => {
       if (fiber) return info;
       if (!globalThis.crossOriginIsolated) throw new Error("not-isolated");
       emit("starting");
-      config = await fetch(apiBase + "/api/config").then((r2) => r2.json());
-      const yaml = testnet_template_default.replace("__BOOTNODE__", config.lspMultiaddr).replace("__RPC_URL__", `${apiBase ? apiBase : location.origin}/ckb-rpc`);
+      for (let i = 0; ; i++) {
+        try {
+          if (apiBase && i > 0) {
+            const p2 = await (await fetch("https://raw.githubusercontent.com/bayusd/nyebrang/gh-pages/api-base.json?t=" + Date.now())).json().catch(() => null);
+            if (p2?.api) apiBase = p2.api.replace(/\/$/, "");
+          }
+          config = await fetch(apiBase + "/api/config").then((r2) => r2.json());
+          if (config?.lspMultiaddr) break;
+          throw new Error("bad config");
+        } catch (e2) {
+          if (i >= 15) throw e2;
+          await sleep(3e3);
+        }
+      }
+      const yaml = testnet_template_default.replace("__BOOTNODE__", config.lspMultiaddr).replace("__RPC_URL__", config.ckbRpcUrl || `${apiBase ? apiBase : location.origin}/ckb-rpc`);
       const keys = loadKeys();
       fiber = new oC();
       await fiber.start(yaml, keys.fiber, keys.ckb, void 0, "warn", DB_PREFIX);
