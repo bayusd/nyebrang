@@ -108,7 +108,9 @@ async function api(path, opts = {}) {
       method: opts.method || 'GET',
       // No Content-Type on bodyless requests: keeps GETs "simple" (no CORS
       // preflight), which matters when the API tunnel rotates frequently.
-      headers: { ...(opts.body ? { 'Content-Type': 'application/json' } : {}), ...(opts.auth && token ? { Authorization: `Bearer ${token}` } : {}) },
+      // text/plain body keeps POSTs "simple" too (server parses JSON regardless
+      // of Content-Type) — no CORS preflight anywhere on the unauthenticated path.
+      headers: { ...(opts.body ? { 'Content-Type': 'text/plain' } : {}), ...(opts.auth && token ? { Authorization: `Bearer ${token}` } : {}) },
       body: opts.body ? JSON.stringify(opts.body) : undefined,
     });
     const j = await r.json().catch(() => ({}));
@@ -301,7 +303,7 @@ async function viewPay(sellerSlug, linkSlug) {
     const box = document.getElementById('browserWallet');
     box.innerHTML = `<div class="wallet-box"><h4>🌐 ${t('payBrowser')}</h4><p class="hint">${t('browserNote')}</p><div id="walletMount"><p class="muted">${t('loading')}</p></div></div>`;
     try {
-      const mod = await import('./payer.js?v=20261202e');
+      const mod = await import('./payer.js?v=20261202f');
       await mod.mountPayer(document.getElementById('walletMount'), {
         getInvoice: () => invoice,
         ensureInvoice: async () => { if (!invoice) await loadInvoice(link.kind === 'tip' ? Number(document.getElementById('tipAmt').value || 1) : null); return invoice; },
