@@ -122,19 +122,31 @@ setInterval(async () => {
 }, 2500);
 
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm', '.png': 'image/png', '.svg': 'image/svg+xml', '.yml': 'text/yaml', '.yaml': 'text/yaml' };
+const { gzipSync } = await import('node:zlib');
+const gzCache = new Map();
 async function serveStatic(req, res, pathname) {
   let p = pathname === '/' ? '/index.html' : pathname;
   const file = join(ROOT, 'web', p);
   try {
     const s = await stat(file);
     if (!s.isFile()) throw 0;
-    const data = await readFile(file);
-    res.writeHead(200, {
-      'Content-Type': MIME[extname(file)] || 'application/octet-stream',
+    const ext = extname(file);
+    const headers = {
+      'Content-Type': MIME[ext] || 'application/octet-stream',
       'Cross-Origin-Opener-Policy': 'same-origin',
       'Cross-Origin-Embedder-Policy': 'require-corp',
       'Cross-Origin-Resource-Policy': 'same-origin',
-    });
+    };
+    if (ext === '.js' || ext === '.css' || ext === '.wasm') headers['Cache-Control'] = 'public, max-age=3600';
+    if (/\bgzip\b/.test(req.headers['accept-encoding'] || '') && ['.js', '.mjs', '.css', '.html', '.json', '.wasm', '.svg'].includes(ext)) {
+      let gz = gzCache.get(file);
+      if (!gz || gz.mtime !== s.mtimeMs) { gz = { mtime: s.mtimeMs, body: gzipSync(await readFile(file), { level: 9 }) }; gzCache.set(file, gz); }
+      headers['Content-Encoding'] = 'gzip';
+      res.writeHead(200, headers);
+      return res.end(gz.body);
+    }
+    const data = await readFile(file);
+    res.writeHead(200, headers);
     res.end(data);
   } catch {
     // SPA fallback

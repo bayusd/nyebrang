@@ -7,3 +7,4 @@ node_modules/
 web/payer-bundle.js
 web/payer-src/node_modules/
 web/payer-src/package-lock.json
+*.pid
