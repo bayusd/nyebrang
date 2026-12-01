@@ -118,7 +118,7 @@ async function api(path, opts = {}) {
     // Split hosting: the API tunnel may have rotated — re-resolve and retry once.
     if (window.NYEBRANG_API) {
       try {
-        const p = await (await fetch('api-base.json?t=' + Date.now())).json();
+        const p = await (await fetch('https://raw.githubusercontent.com/bayusd/nyebrang/gh-pages/api-base.json?t=' + Date.now())).json();
         if (p?.api && p.api.replace(/\/$/, '') !== API) {
           API = p.api.replace(/\/$/, '');
           window.NYEBRANG_API = API;

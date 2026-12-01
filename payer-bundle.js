@@ -3996,7 +3996,7 @@ function createWallet({ apiBase = "", onEvent = () => {
       emit("channel-opening", { fundingCkb });
       try {
         if (apiBase) {
-          const p2 = await (await fetch("api-base.json?t=" + Date.now())).json().catch(() => null);
+          const p2 = await (await fetch("https://raw.githubusercontent.com/bayusd/nyebrang/gh-pages/api-base.json?t=" + Date.now())).json().catch(() => null);
           if (p2?.api) apiBase = p2.api.replace(/\/$/, "");
         }
         const fresh = await (await fetch(apiBase + "/api/config")).json();
