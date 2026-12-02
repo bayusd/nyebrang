@@ -4039,6 +4039,7 @@ function createWallet({ apiBase = "", onEvent = () => {
       const tempId = res?.temporary_channel_id ?? res?.channel_id;
       const t2 = Date.now();
       let sawChannel = false;
+      let iter = 0;
       while (Date.now() - t2 < 6e5) {
         const ch = await this.channel();
         if (ch) {
@@ -4050,6 +4051,19 @@ function createWallet({ apiBase = "", onEvent = () => {
             return ch;
           }
           if (String(state).includes("Closed") || ch.failure_detail) throw new Error("channel-failed");
+          if (++iter % 3 === 0) {
+            try {
+              if (apiBase) {
+                const p2 = await (await fetch("https://raw.githubusercontent.com/bayusd/nyebrang/gh-pages/api-base.json?t=" + Date.now())).json().catch(() => null);
+                if (p2?.api) apiBase = p2.api.replace(/\/$/, "");
+              }
+              const fresh = await (await fetch(apiBase + "/api/config")).json().catch(() => null);
+              if (fresh?.lspMultiaddr) config = fresh;
+              fiber.connectPeer({ address: config.lspMultiaddr, save: true }).catch(() => {
+              });
+            } catch {
+            }
+          }
         } else if (sawChannel) {
           throw new Error("channel-dropped");
         }
