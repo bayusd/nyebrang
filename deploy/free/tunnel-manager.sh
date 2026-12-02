@@ -96,7 +96,7 @@ promote() { # $1=host $2=pid — flip to a verified standby, retire current afte
   if [ -n "$PREV_PID" ]; then kill "$PREV_PID" 2>/dev/null; fi
   PREV_HOST="$CUR_HOST"; PREV_PID="$CUR_PID"
   CUR_HOST="$nhost"; CUR_PID="$npid"; CUR_BORN=$(date +%s); PROBE_FAILS=0; LAST_PROBE=0
-  if [ -n "$PREV_PID" ]; then (sleep 180; kill "$PREV_PID" 2>/dev/null) & fi
+  if [ -n "$PREV_PID" ]; then (sleep 180; kill "$PREV_PID" 2>/dev/null) 9>&- & fi
   log "promoted $CUR_HOST (prev kept 180s: ${PREV_HOST:-none})"
 }
 
