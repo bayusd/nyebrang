@@ -160,10 +160,17 @@ async function api(path, opts = {}) {
           ]);
         } catch {}
       } else if (window.NYEBRANG_API) {
-        try {
-          const p = await (await fetch('https://raw.githubusercontent.com/bayusd/nyebrang/gh-pages/api-base.json?t=' + Date.now())).json();
-          if (p?.api) { API = p.api.replace(/\/$/, ''); window.NYEBRANG_API = API; }
-        } catch {}
+        // Fallback pointer mirrors (raw, then the Pages site itself).
+        for (const u of ['https://raw.githubusercontent.com/bayusd/nyebrang/gh-pages/api-base.json', 'https://bayusd.github.io/nyebrang/api-base.json']) {
+          try {
+            const ctl = new AbortController(); const tt = setTimeout(() => ctl.abort(), 4000);
+            const p = await (await fetch(u + '?t=' + Date.now(), { signal: ctl.signal })).json();
+            clearTimeout(tt);
+            const cands = [...(Array.isArray(p?.apis) ? p.apis : []), ...(p?.api ? [p.api] : [])];
+            const next = cands.map((c) => String(c).replace(/\/$/, '')).find((c) => c && c !== API) || (cands[0] ? String(cands[0]).replace(/\/$/, '') : '');
+            if (next) { API = next; window.NYEBRANG_API = API; break; }
+          } catch {}
+        }
       }
       await new Promise((r) => setTimeout(r, 2500));
     }
@@ -246,10 +253,29 @@ async function ratesNote() {
   return '';
 }
 
+// Store loads ride out tunnel rotations silently: a flip gap is ~30-60s, so
+// keep retrying (api() already re-resolves pointers per attempt) for up to
+// ~150s with a calm connecting state before ever showing an error box.
+async function loadStorePatient(slug, isAlive, showConnecting) {
+  const deadline = Date.now() + 150_000;
+  let lastErr;
+  for (;;) {
+    try { return await api(`/api/store/${slug}`); }
+    catch (e) {
+      lastErr = e;
+      if (!isAlive() || Date.now() >= deadline) throw lastErr;
+      showConnecting();
+      await new Promise((r) => setTimeout(r, 4000));
+      if (!isAlive()) throw lastErr;
+    }
+  }
+}
+const connectingHtml = () => `<p class="muted">${lang === 'id' ? 'Menghubungkan ke server demo…' : 'Connecting to the demo server…'}</p>`;
+
 async function loadStoreInto(elId, slug) {
   const el = document.getElementById(elId);
   try {
-    const { seller, links } = await api(`/api/store/${slug}`);
+    const { seller, links } = await loadStorePatient(slug, () => !!document.getElementById(elId), () => { if (document.getElementById(elId)) el.innerHTML = connectingHtml(); });
     if (!document.getElementById(elId)) return;
     el.innerHTML = `<div class="grid cols3">${links.map(linkCard).join('')}</div>` + (await ratesNote());
   } catch (e) { if (document.getElementById(elId)) el.innerHTML = errorBox(e.message); }
@@ -259,13 +285,13 @@ async function viewStore(slug) {
   const seq = routeSeq;
   app.innerHTML = `<p class="muted">${t('loading')}</p>`;
   try {
-    const { seller, links } = await api(`/api/store/${slug}`);
+    const { seller, links } = await loadStorePatient(slug, () => seq === routeSeq, () => { if (seq === routeSeq) app.innerHTML = connectingHtml(); });
     if (seq !== routeSeq) return;
     app.innerHTML = `
       <div class="seller-head"><div class="avatar">${esc(seller.name[0] || 'S')}</div>
       <div><h2 style="margin:0">${esc(seller.name)}</h2><p class="muted" style="margin:2px 0">${esc(seller.bio)}</p></div></div>
       <div class="grid cols3">${links.map(linkCard).join('')}</div>` + (await ratesNote());
-  } catch (e) { app.innerHTML = errorBox(e.message); }
+  } catch (e) { if (seq === routeSeq) app.innerHTML = errorBox(e.message); }
 }
 
 // ---------- Pay page ----------
