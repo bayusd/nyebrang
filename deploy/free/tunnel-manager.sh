@@ -26,10 +26,17 @@ mint() { # echoes "host pid" (host empty on failure)
   local attempt host pid
   for attempt in 1 2 3; do
     : > "$logf"
+    # Account mode (Boss registered at admin.localhost.run + added our key):
+    # connect with the registered key and NO nokey user -> the free domain
+    # name stays the same between connections. Flag file flips the mode.
+    local target="nokey@localhost.run" keyopt=()
+    if [ -f "$FREE/lhr-account.enabled" ] && [ -f "$HOME/.ssh/localhostrun_ed25519" ]; then
+      target="localhost.run"; keyopt=(-i "$HOME/.ssh/localhostrun_ed25519" -o IdentitiesOnly=yes)
+    fi
     ssh -n -o ProxyCommand="python3 $HOME/workspace/vnc/proxy-command.py %h %p" \
       -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
       -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes \
-      -R 80:localhost:8890 nokey@localhost.run -- --output json >> "$logf" 2>&1 9>&- &
+      "${keyopt[@]}" -R 80:localhost:8890 "$target" -- --output json >> "$logf" 2>&1 9>&- &
     pid=$!
     host=""
     for i in $(seq 1 20); do
@@ -125,7 +132,13 @@ while true; do
       # A merely throttled tunnel can fail one probe yet recover; flipping
       # away from it burns burst. On a first probe failure with SSH alive,
       # re-probe current once: flip only if it still fails.
-      if [ "$why" = "probe-fail" ] && [ "$alive" = "1" ] && probe "$CUR_HOST"; then
+      if [ "$NHOST" = "$CUR_HOST" ]; then
+        # Account mode re-mint returns the same stable domain: adopt the new
+        # SSH process without a flip (no API restart, no pointer churn).
+        log "same stable domain $NHOST re-minted; adopting pid $NPID without flip"
+        [ "$alive" = "1" ] && kill "$CUR_PID" 2>/dev/null
+        CUR_PID=$NPID; CUR_SINCE=$(date +%s); FAILS=0; PROBE_FAILS=0
+      elif [ "$why" = "probe-fail" ] && [ "$alive" = "1" ] && probe "$CUR_HOST"; then
         log "current $CUR_HOST recovered on re-probe; standby $NHOST discarded"
         kill "$NPID" 2>/dev/null; PROBE_FAILS=0
       else
