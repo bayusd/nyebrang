@@ -94,7 +94,9 @@ export function createWallet({ apiBase = '', onEvent = () => {} }) {
         } catch (e) { if (i >= 15) throw e; await sleep(3000); }
       }
       const yaml = TEMPLATE
-        .replace('__BOOTNODE__', config.lspMultiaddr)
+        // No bootnode: fiber.start must not stall dialing a rotated tunnel host.
+        // Peer connection happens after start via connectPeer with fresh config.
+        .replace('__BOOTNODE__', '/ip4/127.0.0.1/tcp/9')
         .replace('__RPC_URL__', config.ckbRpcUrl || `${apiBase ? apiBase : location.origin}/ckb-rpc`);
       const keys = loadKeys();
       fiber = new Fiber();
@@ -105,13 +107,23 @@ export function createWallet({ apiBase = '', onEvent = () => {} }) {
       fiber.connectPeer({ address: config.lspMultiaddr, save: true }).catch(() => {});
       return info;
     },
-    async waitPeer(timeoutMs = 90000) {
+    async waitPeer(timeoutMs = 240000) {
       const t = Date.now();
       while (Date.now() - t < timeoutMs) {
         const peers = await fiber.listPeers().catch(() => null);
         const list = peers?.peers ?? [];
         if (list.some((p) => p.pubkey === config.lspPubkey)) { emit('peer'); return true; }
-        await sleep(3000);
+        // Re-dial with freshest multiaddr (tunnel may have rotated).
+        try {
+          if (apiBase) {
+            const p = await (await fetch('https://raw.githubusercontent.com/bayusd/nyebrang/gh-pages/api-base.json?t=' + Date.now())).json().catch(() => null);
+            if (p?.api) apiBase = p.api.replace(/\/$/, '');
+          }
+          const fresh = await (await fetch(apiBase + '/api/config')).json().catch(() => null);
+          if (fresh?.lspMultiaddr) config = fresh;
+        } catch {}
+        fiber.connectPeer({ address: config.lspMultiaddr, save: true }).catch(() => {});
+        await sleep(4000);
       }
       throw new Error('peer-timeout');
     },
