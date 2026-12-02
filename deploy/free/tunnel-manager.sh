@@ -69,7 +69,7 @@ flip() { # $1=new host, $2=prev host (may be empty)
   printf 'LSP_MULTIADDR=/dns4/%s/tcp/443/wss/p2p/%s\nLSP_WS_URL=wss://%s\n' "$host" "$PEER_ID" "$host" > "$FREE/api.env"
   fuser -k 8787/tcp >/dev/null 2>&1
   for i in $(seq 1 15); do curl -s -m 2 http://127.0.0.1:8787/api/config >/dev/null 2>&1 || break; sleep 1; done
-  (cd "$FH/nyebrang/server" && set -a && . ../deploy/free/api.env && set +a && nohup node src/server.mjs >> server-public.log 2>&1 9>&- & echo $! > server.pid)
+  (cd "$FH/nyebrang/server" && set -a && . ../deploy/free/api.env && set +a && setsid nohup node src/server.mjs < /dev/null >> server-public.log 2>&1 9>&- & echo $! > server.pid)
   local ok=0
   for i in $(seq 1 20); do
     if curl -s -m 3 http://127.0.0.1:8787/api/config 2>/dev/null | grep -q "$host"; then ok=1; break; fi
@@ -78,7 +78,7 @@ flip() { # $1=new host, $2=prev host (may be empty)
   if [ "$ok" != "1" ]; then
     log "API restart retry for $host"
     fuser -k 8787/tcp >/dev/null 2>&1; sleep 3
-    (cd "$FH/nyebrang/server" && set -a && . ../deploy/free/api.env && set +a && nohup node src/server.mjs >> server-public.log 2>&1 9>&- & echo $! > server.pid)
+    (cd "$FH/nyebrang/server" && set -a && . ../deploy/free/api.env && set +a && setsid nohup node src/server.mjs < /dev/null >> server-public.log 2>&1 9>&- & echo $! > server.pid)
     for i in $(seq 1 20); do curl -s -m 3 http://127.0.0.1:8787/api/config 2>/dev/null | grep -q "$host" && break; sleep 1; done
   fi
   printf 'web: https://%s\nlsp-multiaddr: /dns4/%s/tcp/443/wss/p2p/%s\nupdated: %s\n' "$host" "$host" "$PEER_ID" "$(date '+%F %T %Z')" > "$FH/PUBLIC-URL.txt"
