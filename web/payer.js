@@ -25,7 +25,7 @@ export async function mountPayer(el, { getInvoice, ensureInvoice, onPayStart, ap
   }
 
   let mod;
-  try { mod = await import('./payer-bundle.js?v=20261202l'); }
+  try { mod = await import('./payer-bundle.js?v=20261202m'); }
   catch (e) { return err(L('Wallet bundle failed to load: ', 'Bundle wallet gagal dimuat: ') + e.message); }
 
   const wallet = mod.createWallet({
@@ -64,6 +64,8 @@ export async function mountPayer(el, { getInvoice, ensureInvoice, onPayStart, ap
     if (ch && ch.state?.state_name !== 'ChannelReady') {
       const state = ch.state?.state_name;
       setStep(3, state + '…');
+      // Keep re-dialing the LSP: the peer link may have dropped on a tunnel rotation.
+      if (!wallet._dialing) { wallet._dialing = true; wallet.waitPeer(60000).catch(() => {}).finally(() => { wallet._dialing = false; }); }
       if (wallet._stuckState !== state) { wallet._stuckState = state; wallet._stuckSince = Date.now(); }
       const stuck = Date.now() - (wallet._stuckSince || 0) > 180000;
       body.innerHTML = `<p class="muted">${L('Channel is opening — keep this tab open (usually 2–3 minutes).', 'Channel sedang dibuka — biarkan tab ini terbuka (biasanya 2–3 menit).')}</p>

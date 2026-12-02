@@ -310,7 +310,7 @@ async function viewPay(sellerSlug, linkSlug) {
     const box = document.getElementById('browserWallet');
     box.innerHTML = `<div class="wallet-box"><h4>🌐 ${t('payBrowser')}</h4><p class="hint">${t('browserNote')}</p><div id="walletMount"><p class="muted">${t('loading')}</p></div></div>`;
     try {
-      const mod = await import('./payer.js?v=20261202l');
+      const mod = await import('./payer.js?v=20261202m');
       await mod.mountPayer(document.getElementById('walletMount'), {
         getInvoice: () => invoice,
         ensureInvoice: async () => { if (!invoice) await loadInvoice(link.kind === 'tip' ? Number(document.getElementById('tipAmt').value || 1) : null); return invoice; },

@@ -10,7 +10,7 @@ const ccc = shell.ccc ?? shell;
 const [to, ckb] = process.argv.slice(2);
 if (!to || !ckb) { console.error('usage: fund-from-nodea.mjs <address> <ckb>'); process.exit(1); }
 const client = new ccc.ClientPublicTestnet();
-const key = '0x' + readFileSync('/home/hatch/workspace/fiber-hackathon/spike/nodeA/ckb/key', 'utf8').trim();
+const key = JSON.parse(readFileSync('/home/hatch/workspace/fiber-hackathon/nyebrang/server/payout-key.json', 'utf8')).private_key;
 const signer = new ccc.SignerCkbPrivateKey(client, key);
 const bal = await client.getBalanceSingle((await signer.getRecommendedAddressObj()).script);
 console.log('nodeA balance CKB:', Number(bal) / 1e8);

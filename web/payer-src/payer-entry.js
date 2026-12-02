@@ -168,6 +168,7 @@ export function createWallet({ apiBase = '', onEvent = () => {} }) {
       const tempId = res?.temporary_channel_id ?? res?.channel_id;
       const t = Date.now();
       let sawChannel = false;
+      let iter = 0;
       while (Date.now() - t < 600000) {
         const ch = await this.channel();
         if (ch) {
@@ -176,6 +177,18 @@ export function createWallet({ apiBase = '', onEvent = () => {} }) {
           emit('channel-state', { state, localCkb: Number(BigInt(ch.local_balance ?? '0x0')) / 1e8 });
           if (state === 'ChannelReady') { emit('channel-ready', { channel: ch }); return ch; }
           if (String(state).includes('Closed') || ch.failure_detail) throw new Error('channel-failed');
+          // Peer link may have dropped on a tunnel rotation — re-dial fresh.
+          if (++iter % 3 === 0) {
+            try {
+              if (apiBase) {
+                const p = await (await fetch('https://raw.githubusercontent.com/bayusd/nyebrang/gh-pages/api-base.json?t=' + Date.now())).json().catch(() => null);
+                if (p?.api) apiBase = p.api.replace(/\/$/, '');
+              }
+              const fresh = await (await fetch(apiBase + '/api/config')).json().catch(() => null);
+              if (fresh?.lspMultiaddr) config = fresh;
+              fiber.connectPeer({ address: config.lspMultiaddr, save: true }).catch(() => {});
+            } catch {}
+          }
         } else if (sawChannel) {
           throw new Error('channel-dropped'); // silent drop (e.g. change-cell) — caller re-checks balance
         }
