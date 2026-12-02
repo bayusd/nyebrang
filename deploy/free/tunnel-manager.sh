@@ -91,7 +91,7 @@ flip() { # $1=new host, $2=prev host (may be empty)
     else
       printf '{"api":"https://%s","apis":["https://%s"],"updated":"%s"}\n' "$host" "$host" "$(date -u +%FT%TZ)" > /tmp/ghpages/api-base.json
     fi
-    (cd /tmp/ghpages && git add api-base.json && git commit -q -m "api pointer: $host" && timeout 40 git push -q origin gh-pages) >>"$FREE/tunnel-manager.log" 2>&1 \
+    (cd /tmp/ghpages && git add api-base.json && git commit -q -m "api pointer: $host" && timeout 40 git push -q origin gh-pages) 9>&- >>"$FREE/tunnel-manager.log" 2>&1 \
       && log "pointer -> $host (prev: ${prev:-none})" || log "pointer push failed"
     curl -s -m 10 "https://purge.jsdelivr.net/gh/bayusd/nyebrang@gh-pages/api-base.json" >/dev/null 2>&1 || true
   fi
