@@ -3,6 +3,7 @@
 // ledger, pay-to-unlock delivery, L1 withdrawals. Demo-grade seller auth
 // (bearer token); production would use passkey/OTP — labeled honestly.
 import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
 import { readFile, stat } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { join, extname, dirname } from 'node:path';
@@ -464,11 +465,50 @@ const server = createServer(async (req, res) => {
           return json(res, 200, { paymentHash: fresh.payment_hash, status: fresh.status, demo: true, already: true });
         }
         if (fresh.status !== 'Open') return json(res, 409, { error: 'invoice is not open' });
+        // Self-heal payer liquidity: demo payments drain the payer's channel
+        // toward the LSP, so after a big ticket the next payment fails to
+        // route. If the payer's largest single-channel outbound is below this
+        // invoice, keysend the shortfall back from the LSP (same channel,
+        // seconds, no on-chain tx) and then pay. Bounded + local RPC only.
+        try {
+          const need = Number(BigInt(fresh.amount_shannons)) / 1e8;
+          const chans = (await demoPayer.listChannels()).channels || [];
+          const outbound = chans.filter(c => c.state.state_name === 'ChannelReady')
+            .reduce((s, c) => Math.max(s, Number(BigInt(c.local_balance)) / 1e8), 0);
+          // fnn's effective routable outbound runs ~10% below local_balance
+          // (reserves/pending), so keep a wide margin above the ticket.
+          const target = need * 1.15 + 500;
+          console.log(`[demo-pay] payer outbound ${outbound.toFixed(1)} CKB, need ${need.toFixed(1)}, target ${target.toFixed(1)}`);
+          if (outbound < target) {
+            const payerInfo = await demoPayer.nodeInfo();
+            // fnn routable max << local_balance; chunk at 500 CKB so the
+            // keysend routes. Bigger shortfalls are rebalance.mjs's job.
+            const topUp = Math.min(500, Math.ceil(target - outbound + 3000));
+            console.log(`[demo-pay] payer outbound ${outbound.toFixed(1)} < need ${need.toFixed(1)} — keysend ${topUp} CKB from LSP`);
+            await lsp.call('send_payment', {
+              target_pubkey: payerInfo.pubkey,
+              amount: '0x' + (BigInt(topUp) * 100000000n).toString(16),
+              keysend: true,
+            });
+            await new Promise(r => setTimeout(r, 4000));
+          }
+        } catch (e) { console.error('[demo-pay] liquidity top-up failed:', e.message); }
         let pay;
         try {
-          pay = await demoPayer.sendPaymentInvoice(fresh.invoice_address);
+          pay = await Promise.race([
+            demoPayer.sendPaymentInvoice(fresh.invoice_address),
+            new Promise((_, rej) => setTimeout(() => rej(new Error('demo payer timed out')), 60000)),
+          ]);
         } catch (e) {
           console.error('[demo-pay]', e.message);
+          // Routing failed (drained/stuck channel): kick the liquidity
+          // rebalance in the background (keysend + fresh channel if needed)
+          // so the judge's retry lands on a routable path. Single-flight via
+          // rebalance.mjs's own lockfile; local testnet script only.
+          try {
+            const child = spawn('node', [join(ROOT, 'deploy/free/rebalance.mjs')], { detached: true, stdio: 'ignore' });
+            child.unref();
+          } catch {}
           return json(res, 502, { error: 'demo payer could not route this payment right now — try the browser wallet or retry shortly' });
         }
         return json(res, 200, { paymentHash: pay.payment_hash, status: pay.status, demo: true });

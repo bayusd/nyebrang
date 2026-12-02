@@ -24,7 +24,7 @@ const B = new FiberRpc('http://127.0.0.1:8237');
 // Largest demo ticket is $6.50 ≈ 7,900 CKB at current rates. Fiber routes a
 // payment through ONE channel, so the payer's LARGEST single-channel local
 // balance (not the sum) must stay comfortably above the ticket.
-const MIN_OUT = 8500, CHANNEL_CKB = 4000, TOPUP_CKB = 5000;
+const MIN_OUT = 17000, CHANNEL_CKB = 9000, TOPUP_CKB = 10000;
 
 // Peer link first: ChannelReady with a disconnected peer routes 0 outbound.
 const infoA0 = await A.nodeInfo();
@@ -71,10 +71,12 @@ async function lspLocalTowardB() {
 // The LSP only receives in the merchant flow; it does not need a large
 // balance toward the payer. Keep a small reserve so channels stay usable.
 const LSP_RESERVE = 300;
-for (let i = 0; i < 6 && outbound < MIN_OUT; i++) {
+for (let i = 0; i < 12 && outbound < MIN_OUT; i++) {
   const avail = (await lspLocalTowardB()) - LSP_RESERVE;
   if (avail < 50) { console.log('keysend: LSP reserve reached'); break; }
-  const amt = Math.floor(Math.min(avail, MIN_OUT - outbound + 100, 4000));
+  // fnn's routable max runs well below local_balance (reserves/pending
+  // HTLCs); chunk keysends at 500 CKB so they actually route.
+  const amt = Math.floor(Math.min(avail, MIN_OUT - outbound + 100, 500));
   if (amt < 50) { console.log('keysend: amount too small'); break; }
   console.log(`keysend LSP->payer ${amt.toFixed(1)} CKB (avail ${avail.toFixed(1)})`);
   const res = await retry(() => A.call('send_payment', {
