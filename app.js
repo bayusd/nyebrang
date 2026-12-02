@@ -300,6 +300,7 @@ async function viewPay(sellerSlug, linkSlug) {
         <button class="btn" id="btnBrowser" style="width:100%;margin-bottom:10px">${t('payBrowser')}</button>
         <div id="browserWallet"></div>
         <button class="btn accent" id="btnDemo" style="width:100%;margin-bottom:6px">${t('payDemo')}</button>
+        <div id="demoErr"></div>
         <p class="hint">${t('demoPayerNote')}</p>
         <button class="btn secondary" id="btnCopy" style="width:100%">${t('copyInvoice')}</button>
       </div>
@@ -358,7 +359,13 @@ async function viewPay(sellerSlug, linkSlug) {
       if (!invoice) throw new Error(lang === 'id' ? 'Invoice belum siap — coba lagi.' : 'Invoice not ready — please retry.');
       await api('/api/demo/pay', { method: 'POST', body: { linkId: link.id, invoiceId: invoice.id } });
       toast(lang === 'id' ? 'Payer demo membayar…' : 'Demo payer paying…');
-    } catch (err) { toast(err.message); e.target.disabled = false; }
+    } catch (err) {
+      // Persistent inline error (a 3s toast is easy to miss while the page
+      // keeps polling "Waiting for payment…").
+      const box = document.getElementById('demoErr');
+      if (box) box.innerHTML = errorBox(err.message); else toast(err.message);
+      e.target.disabled = false;
+    }
   };
   document.getElementById('btnBrowser').onclick = async () => {
     const box = document.getElementById('browserWallet');
