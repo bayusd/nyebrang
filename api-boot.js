@@ -10,7 +10,12 @@
 
   async function resolvePointer() {
     try {
-      const p = await (await fetch(POINTER + '?t=' + Date.now())).json();
+      // Hard timeout: a hung pointer fetch must never wedge re-resolution
+      // (it once froze the payer status poll for 11 minutes).
+      const ctl = new AbortController();
+      const t = setTimeout(() => ctl.abort(), 4000);
+      const p = await (await fetch(POINTER + '?t=' + Date.now(), { signal: ctl.signal })).json();
+      clearTimeout(t);
       if (p?.api) return p.api.replace(/\/$/, '');
     } catch {}
     return '';
@@ -62,5 +67,5 @@
     return window.NYEBRANG_API;
   };
 
-  await import('./app.js?v=20261202o');
+  await import('./app.js?v=20261202t');
 })();

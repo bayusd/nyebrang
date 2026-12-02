@@ -153,7 +153,12 @@ async function api(path, opts = {}) {
       if (method !== 'GET' && !e.network) throw e;
       // Split hosting: the API tunnel may have rotated — re-resolve and retry.
       if (window.NYEBRANG_RERESOLVE) {
-        try { API = await window.NYEBRANG_RERESOLVE(); } catch {}
+        try {
+          API = await Promise.race([
+            window.NYEBRANG_RERESOLVE(),
+            new Promise((r) => setTimeout(() => r(API), 6000)),
+          ]);
+        } catch {}
       } else if (window.NYEBRANG_API) {
         try {
           const p = await (await fetch('https://raw.githubusercontent.com/bayusd/nyebrang/gh-pages/api-base.json?t=' + Date.now())).json();
@@ -383,9 +388,13 @@ async function viewPay(sellerSlug, linkSlug) {
     }
   };
 
-  let pollBusy = false;
+  let pollBusy = false; let pollStartedAt = 0;
   pollTimer = setInterval(async () => {
-    if (!invoice || pollBusy) return;
+    if (!invoice) return;
+    // A poll whose network call wedges must not freeze status updates:
+    // force-release after 15s so the next tick polls again.
+    if (pollBusy && Date.now() - pollStartedAt < 15000) return;
+    pollStartedAt = Date.now();
     const cd = document.getElementById('countdown');
     if (cd) {
       const left = Math.max(0, invoice.expiresAt - Date.now());
