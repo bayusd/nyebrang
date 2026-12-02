@@ -36,6 +36,8 @@ a:hover{text-decoration:underline}
 .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:20px;box-shadow:var(--shadow)}
 .prod-img{display:block;width:100%;aspect-ratio:16/10;object-fit:cover;border-radius:12px;margin-bottom:12px;background:var(--line)}
 .prod-img.pay-img{aspect-ratio:16/9;margin:4px 0 14px}
+.grid.cols3 .card{display:flex;flex-direction:column}
+.grid.cols3 .card .btn{margin-top:auto;align-self:flex-start}
 .card h3{margin:0 0 8px;font-size:17px}
 .step-num{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:50%;background:var(--brand);color:#fff;font-weight:800;margin-bottom:10px}
 .section{margin-top:44px}
