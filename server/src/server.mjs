@@ -429,7 +429,14 @@ const server = createServer(async (req, res) => {
           const st = await lsp.getInvoice(inv.payment_hash).catch(() => null);
           if (!st || st.status !== 'Paid') throw e;
         }
-        const status = await settleIfPaid(store.invoiceById(inv.id));
+        // The LSP can lag a moment before get_invoice reports Paid; retry
+        // briefly so the confirm response (and the buyer's next poll) sees
+        // the settled state instead of a stale Received.
+        let status = await settleIfPaid(store.invoiceById(inv.id));
+        for (let i = 0; i < 5 && status !== 'Paid'; i++) {
+          await new Promise(r => setTimeout(r, 700));
+          status = await settleIfPaid(store.invoiceById(inv.id));
+        }
         return json(res, 200, { status });
       }
     }

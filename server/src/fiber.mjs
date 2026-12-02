@@ -12,6 +12,7 @@ export class FiberRpc {
       method: 'POST', dispatcher: direct,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: ++this.id, method, params: [params] }),
+      signal: AbortSignal.timeout(10_000),
     });
     const out = await res.json();
     if (out.error) throw new Error(`${method}: ${JSON.stringify(out.error)}`);

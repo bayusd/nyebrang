@@ -8,3 +8,6 @@ web/payer-bundle.js
 web/payer-src/node_modules/
 web/payer-src/package-lock.json
 *.pid
+deploy/free/api.env
+deploy/free/last-restart.epoch
+deploy/free/*.lock

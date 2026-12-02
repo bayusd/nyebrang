@@ -7,9 +7,9 @@ Nyebrang is Indonesian for "crossing over." In product terms: *nyebrangin pembay
 
 ---
 
-## Project summary (submission form — 203 words)
+## Project summary (submission form — 217 words)
 
-> Nyebrang is a payment-link and QR product that lets Indonesian micro-sellers get paid from abroad in seconds, settled on Fiber Network payment channels on Nervos CKB. A digital-goods seller, freelancer, or Bali tourism merchant creates a link in under a minute, shares it on WhatsApp or Instagram, and a buyer anywhere in the world pays from a Fiber wallet or an in-page browser wallet. The seller sees final settlement immediately — not a pending balance — in dollar-stable value (RUSD, an RGB++ stablecoin on CKB) with rupiah reference pricing, and digital delivery unlocks automatically on payment proof.
+> Nyebrang is a payment-link and QR product that lets Indonesian micro-sellers get paid from abroad in seconds, settled on Fiber Network payment channels on Nervos CKB. A digital-goods seller, freelancer, or Bali tourism merchant creates a link in under a minute, shares it on WhatsApp or Instagram, and a buyer anywhere in the world pays from a Fiber wallet or an in-page browser wallet. The seller sees final settlement immediately — not a pending balance — in dollar-stable value in production (RUSD, an RGB++ stablecoin on CKB; the hackathon demo settles testnet CKB) with rupiah reference pricing, and digital delivery unlocks automatically on payment proof.
 >
 > Indonesia already scans to pay: QRIS reaches about 42.75 million merchants. But QRIS Cross-Border covers only six corridors, excluding Australia, the United States and Europe; Stripe is invite-only in Indonesia; and PayPal can cost over 7% on a small cross-border sale with multi-day payout. Nyebrang targets that gap. Fiber channels make US$0.10–20 tickets viable with near-zero marginal fees, instant finality including weekends, multi-asset settlement, and hold-invoice pay-to-unlock delivery that card rails cannot offer.
 >
@@ -159,7 +159,7 @@ Two adjacent validations deserve emphasis. First, Indonesian creator-storefront 
 1. **Create.** Seller signs up with email/passkey (no seed phrase shown; CKB account abstracted), creates a storefront, and creates a payment link: amount or open amount, title, optional digital delivery (file/link/code), expiry, stock limit. They receive `nyebrang.link/<seller>/<slug>` plus a QR (dynamic per-link QR and a printable static store QR, following the Lightning Address lesson that a permanent identifier mints fresh invoices per payment [37]).
 2. **Share.** One-tap share text in Indonesian and English for WhatsApp/Instagram; printable QR for physical merchants.
 3. **Pay.** Buyer opens the link (no account needed to view), sees price in USD with local-currency estimate, and pays by scanning with a Fiber wallet or using the in-page browser wallet (fiber-js WASM node; Section 10).
-4. **Settle and unlock.** Seller dashboard flips to **Settled** (not "pending") in seconds, showing RUSD amount with IDR reference price. If digital delivery is attached, the download/unlock appears immediately, gated on payment proof. Failure states are handled honestly: expired invoice → regenerate; insufficient inbound capacity → retry via LSP path; under/overpay → partial-credit messaging.
+4. **Settle and unlock.** Seller dashboard flips to **Settled** (not "pending") in seconds, showing RUSD amount with IDR reference price. If digital delivery is attached, the download/unlock appears immediately, gated on payment proof. Failure states are handled honestly: expired invoice → regenerate (live in demo); insufficient inbound capacity → retry via LSP path and under/overpay → partial-credit messaging are roadmap UX (Section 10.3).
 5. **Use the money.** Seller keeps a USD-stable balance, spends onward over Fiber, withdraws to their own CKB wallet (live in demo), or off-ramps to IDR via licensed partners (roadmap, labelled).
 
 Link types at launch: fixed-amount invoice, open-amount (tip jar / pay-what-you-want), deposit link (e.g. 30% villa deposit with hold-invoice semantics, Section 5.2), and digital-delivery link (pay-to-unlock). Pro adds custom branding/domain, split payments (e.g. 90/10 creator collaborations), auto-delivery library and accounting export.
@@ -269,29 +269,31 @@ Sequencing logic: prove seller demand before buyer-scale spend (Phase 1), unlock
 
 ## 10. Technical breakdown
 
-### 10.1 Architecture (as built for the demo; mainnet path identical in shape)
+### 10.1 Architecture (as built for the demo; production shape noted separately)
+
+Demo as built (2 Dec 2026): the static web app is hosted on **GitHub Pages**; the backend API, fnn LSP node and demo payer node run on one VM, exposed to browsers through a free HTTPS tunnel whose URL rotates — the frontend discovers the current API base at load via a published pointer file and re-resolves on failure. The production target (below the line) replaces the tunnel with a small public-IP VPS and Caddy TLS termination; the component shape is identical.
 
 ```
-Seller (phone browser) ──HTTPS──► Hosted web app (static, Cloudflare Pages)
+Seller (phone browser) ──HTTPS──► Hosted web app (static, GitHub Pages)
                                       │  seller dashboard · create-link · storefront
 Buyer (any browser) ──HTTPS/WSS──► Payer page (fiber-js WASM node, cross-origin isolated)
-                                      │  WSS /dns4/<domain>/tcp/443/wss/p2p/<peer-id>
+                                      │  WSS to LSP (via tunnel today; /dns4/<domain>/tcp/443/wss in production)
                                       ▼
-                              Caddy TLS terminator (443) ──► fnn LSP node (TCP+WS 8228)
+                              TLS terminator ──► fnn LSP node (TCP+WS 8228)
                                       │                         │ JSON-RPC (local)
                                       ▼                         ▼
-                              Backend API (same VPS) ──► fnn RPC: new_invoice / hold invoice
+                              Backend API (same host) ──► fnn RPC: new_invoice / hold invoice
                                       │                    get_invoice polling · settle_invoice
                                       ▼
-                              Seller ledger (SQLite) ──► dashboard push (WebSocket/polling)
+                              Seller ledger (SQLite) ──► dashboard updates (polling)
                                       │
                                       ▼
                               CKB (Pudge testnet for judging; mainnet for pilot)
-                              channel funding/close txs · RGB++ RUSD (config-whitelisted)
+                              channel funding txs · RGB++ RUSD (config-whitelisted)
 ```
 
 - **LSP node (ours):** `fnn` Fiber v0.10.1. Auto-accepts inbound channels (default behaviour verified in spike: zero manual steps), provisions seller receiving capacity, routes multi-hop payments. Production target: small public-IP VPS with Caddy terminating TLS on 443 and reverse-proxying WebSocket upgrades to fnn's multiplexed TCP/WS port (8228), announced as `/dns4/<domain>/tcp/443/wss` — the same pattern public Fiber nodes use. fnn does not terminate TLS itself and native fnn cannot dial `/wss`; WSS is a browser-side dial capability, so the terminator is required and planned.
-- **Backend API:** thin service wrapping fnn JSON-RPC (params array-wrapped, per fnn convention): create payment link → `new_invoice` (or hold-invoice variant with CKB blake2b payment hash); poll `get_invoice` for settlement; on `Paid`, release delivery and push dashboard update; merchant ledger in SQLite; withdraw via cooperative channel shutdown to the seller's CKB address. Invoice lifecycle states (`Open → Received → Paid`, expiry, cancel) are surfaced honestly in the UI.
+- **Backend API:** thin service wrapping fnn JSON-RPC (params array-wrapped, per fnn convention): create payment link → `new_invoice` (or hold-invoice variant with CKB blake2b payment hash); poll `get_invoice` for settlement; on `Paid`, release delivery and push dashboard update; merchant ledger in SQLite; withdraw settles on-chain as an L1 transfer from the Nyebrang payout wallet to the seller's CKB address (demo custody; cooperative channel-close payout is the self-custodial roadmap form). Invoice lifecycle states (`Open → Received → Paid`, expiry, cancel) are surfaced honestly in the UI.
 - **Seller web app:** hosted static app — landing (ID/EN, live demo store), 3-step onboarding, dashboard (balance, live settlement feed, links), create-link with delivery attach, storefront page, settings (wallet/withdraw/API key), and a public LSP status page (node health, channel capacity) for judge verifiability.
 - **Payer experience:** public payment page (item, seller, USD price + local estimate, QR encoding the `fibt:` invoice, countdown, status) plus receipt/unlock page showing the payment hash. Payment via any Fiber wallet by QR scan, or the in-page `@nervosnetwork/fiber-js` WASM node (bootnode = our LSP WSS address; page served cross-origin isolated with COOP/COEP for SharedArrayBuffer). Demo funding: guided testnet faucet flow, with a pre-funded demo payer path for judges who will not faucet-fund.
 - **Assets:** demo denominated in testnet CKB with USD/IDR reference pricing in the UI. RUSD is whitelisted in the stock testnet config (`udt_cfg_infos` verified on our nodes), so RUSD channels work config-free if both sides hold RUSD; acquiring test RUSD requires the Stable++ faucet web dApp (wallet-connect claim), so live RUSD channel payment is a stretch goal, stated plainly. The product story (multi-asset Fiber [25]) does not depend on which testnet asset carries the demo payment.
@@ -311,9 +313,9 @@ All amounts testnet CKB; full RPC evidence retained with the spike artefacts:
 | WebSocket transport (fnn↔fnn `/ws`; raw WS handshake) | ✅ |
 | LSP auto-accept | ✅ Both inbound channels auto-accepted, zero manual steps |
 
-Channel economics measured: V2 CKB channel reserve 100 CKB per side; acceptor contributes 100 CKB per auto-accepted inbound channel; fresh-payer flow faucet → channel-ready in ~1–3 minutes (funding-tx bound); forwarding fee default 0.1%. Operational gotchas documented for reproducibility (CKB RPC relay requirement in sandboxed networks, gossip-sync delay before multi-hop route-finding, blake2b-256 `ckb-default-hash` for hold-invoice hashes, indexer requirement for funding). The demo video additionally shows a channel close settling to L1 once, proving real channels rather than a database simulation.
+Channel economics measured: V2 CKB channel reserve 100 CKB per side; acceptor contributes 100 CKB per auto-accepted inbound channel; fresh-payer flow faucet → channel-ready in ~1–3 minutes (funding-tx bound); forwarding fee default 0.1%. Operational gotchas documented for reproducibility (CKB RPC relay requirement in sandboxed networks, gossip-sync delay before multi-hop route-finding, blake2b-256 `ckb-default-hash` for hold-invoice hashes, indexer requirement for funding). Real channels (not a database simulation) are evidenced by the on-chain funding transactions and the LSP status page, which links each channel's funding tx on the Pudge explorer; seller withdrawals likewise settle as real L1 transactions from the payout wallet.
 
-**Custody disclosure (demo):** single-hop topology — the payer's browser node channels directly to our LSP node, which receives as the merchant's agent; balances appear on the merchant dashboard and withdraw on-chain via cooperative close. This matches Indonesian SME reality (phone-only sellers, no node operation) and is disclosed in-product. Multi-hop self-custodial receiving (merchant channels + LSP routing, proven in the spike) is the Phase-3 roadmap (Section 9).
+**Custody disclosure (demo):** single-hop topology — the payer's browser node channels directly to our LSP node, which receives as the merchant's agent; balances appear on the merchant dashboard and withdraw on-chain as L1 transfers from the Nyebrang payout wallet (custodial in the demo; disclosed in-product on the LSP page). This matches Indonesian SME reality (phone-only sellers, no node operation) and is disclosed in-product. Multi-hop self-custodial receiving (merchant channels + LSP routing, proven in the spike) is the Phase-3 roadmap (Section 9).
 
 ### 10.3 Honest labels: live vs roadmap
 
@@ -322,12 +324,16 @@ Channel economics measured: V2 CKB channel reserve 100 CKB per side; acceptor co
 | Fiber invoice creation, channel payment, settlement | **Live** (testnet, our node) | Mainnet pilot (Q1 2027) |
 | Hold-invoice pay-to-unlock delivery | **Live** (testnet) | Production delivery library (Pro) |
 | Micropayment (sub-$1 equivalent) | **Live** (testnet) | Mainnet micro-tickets |
-| Seller withdraw to own CKB wallet | **Live** (testnet cooperative close) | Mainnet self-custody |
+| Seller withdraw to own CKB wallet | **Live** (testnet L1 transfer from payout wallet) | Mainnet self-custody (cooperative channel-close payout) |
+| Seller auth / onboarding | **Demo**: shared demo login for the seeded seller (labelled in UI); real accounts via seller signup API | Email/passkey onboarding, no seed phrase |
+| Printable static store QR | Per-link dynamic QR **live**; static printable QR not yet | Printable static QR minting fresh invoices per payment |
+| Partial-pay / capacity-retry messaging | Expiry + regenerate **live**; partial-credit messaging not yet | Partial-credit + capacity-retry UX |
+| Per-buyer delivery unlock | **Live**: each buyer gets a fresh invoice + claim token; delivery released only to that invoice's holder after settlement | Same, plus signed receipt links |
 | RUSD-denominated channel payment | Config-supported; **stretch goal** (faucet-gated) | Mainnet RUSD + CKB multi-asset |
 | IDR bank off-ramp / FX conversion | **Reference-rate display only** | Licensed partner (Q2 2027) |
 | Buyer fiat top-up (card → balance) | **Testnet faucet flow** | Partner top-up (Q2 2027) |
 | KYC / licensing flows | **Not applicable** (testnet, no real funds) | Partner-led compliance (Section 11) |
-| IDR price feed | Live public rate API if available at build time, else clearly labelled sample rate with timestamp | Redundant feeds + staleness guards |
+| IDR price feed | Live public rate API (CoinGecko, cached); when unreachable the UI labels the sample fallback rate in-product | Redundant feeds + staleness guards |
 | Lightning payer interop | Not in demo | RGB++ Leap path (Q4 2027) [25] |
 
 We claim no mainnet readiness and hold no payment licences today. The demo uses testnet assets with no monetary value.
@@ -354,8 +360,8 @@ We claim no mainnet readiness and hold no payment licences today. The demo uses 
 |---|---|---|---|
 | 1 | **Functional completeness** | Full loop: onboarding → storefront → create link/QR → share → pay (wallet or browser WASM) → settle → auto-unlock delivery → dashboard → withdraw. Failure states (expiry, capacity, partial pay) handled. | Live demo + video; spike evidence (invoice, hold-invoice, keysend, multi-hop all settled, Section 10.2) |
 | 2 | **UX** | QRIS-familiar scan-to-pay flow; WhatsApp-native sharing; ID/EN throughout; settlement shown as "Settled · seconds" with IDR reference price; printable static QR. | Hosted web app; demo store; seller/payer flows (Section 5.1) |
-| 3 | **Fiber / CKB relevance** | Real Fiber channels on CKB: multi-asset (CKB/RUSD via RGB++ [25]), hold-invoice pay-to-unlock, micropayments, LSP routing. No generic-chain substitution — the product is impossible at 1% micro-ticket economics without channels [24]. | Our fnn LSP node; channel IDs and funding txs in spike evidence; LSP status page; L1 close in video |
-| 4 | **Technical soundness** | Own LSP node with auto-accept; invoice lifecycle with polling + dashboard push; blake2b hold-invoice semantics; WSS browser-payer topology (Caddy terminator); documented gotchas and runbooks; custody disclosed, multi-hop proven. | Section 10; reproducible spike drivers; architecture docs in repo |
+| 3 | **Fiber / CKB relevance** | Real Fiber channels on CKB: multi-asset (CKB/RUSD via RGB++ [25]), hold-invoice pay-to-unlock, micropayments, LSP routing. No generic-chain substitution — the product is impossible at 1% micro-ticket economics without channels [24]. | Our fnn LSP node; channel IDs and funding txs in spike evidence; LSP status page with explorer-linked funding txs; L1 withdraw txs |
+| 4 | **Technical soundness** | Own LSP node with auto-accept; invoice lifecycle with polling + dashboard push; blake2b hold-invoice semantics; WSS browser-payer topology (TLS-terminated; Caddy on the production VPS target); documented gotchas and runbooks; custody disclosed in-product, multi-hop proven in spike. | Section 10; reproducible spike drivers; architecture docs in repo |
 | 5 | **User friendliness** | Email/passkey onboarding, no seed phrase, no node jargon in seller UI; buyer needs no account to view and pays in-page; Bahasa-first help and share text. | Onboarding flow (3 steps); payer page; in-product honest labels (Section 10.3) |
 | 6 | **Market viability** | Cited problem (>7% PayPal [10]; 6-corridor QRIS [13]; T+1–T+5 float [5]); sized segments (180k+ monetised creators [40]; 4.3M gig workers [43]; 12–17.5k Bali tourism businesses [41]); TAM/SAM/SOM with shown math and sensitivities (Section 3); 1% + Pro model with unit economics (Section 6). | This document, Sections 1–4, 6; sources below |
 | 7 | **Documentation** | This business package; concept/market research with 40+ cited sources; architecture doc; spike report with evidence; README with honest status. Estimates labelled, mocks labelled, licences not claimed. | Repo `docs/`; Section 10.3 live-vs-roadmap table |

@@ -69,21 +69,29 @@ flip() { # $1=host
 }
 
 log "tunnel-manager started"
+FAILS=0
 while true; do
   now=$(date +%s)
   alive=0; [ -n "$CUR_PID" ] && kill -0 "$CUR_PID" 2>/dev/null && alive=1
   age=$((now - CUR_BORN))
-  if [ "$alive" = "0" ] || [ "$age" -ge 45 ]; then
+  # Standby threshold 70s (was 45s): minting too eagerly burns the free-tier
+  # burst and keeps it exhausted. On mint failure, back off so the burst can
+  # replenish instead of hammering every 5s.
+  if [ "$alive" = "0" ] || [ "$age" -ge 70 ]; then
     read -r NHOST NPID <<< "$(mint)"
     if [ -n "$NHOST" ] && [ "$NHOST" != "0" ]; then
+      FAILS=0
       log "minted $NHOST (pid $NPID, prev age ${age}s alive=$alive)"
       flip "$NHOST"
       [ -n "$CUR_PID" ] && [ "$CUR_PID" != "$NPID" ] && OLD_PID="$CUR_PID"
       CUR_HOST="$NHOST"; CUR_PID="$NPID"; CUR_BORN=$(date +%s)
       if [ -n "$OLD_PID" ]; then (sleep 20; kill "$OLD_PID" 2>/dev/null) & OLD_PID=""; fi
     else
-      log "mint failed"
+      FAILS=$((FAILS+1))
+      BACKOFF=$((15 * FAILS)); [ "$BACKOFF" -gt 90 ] && BACKOFF=90
+      log "mint failed (fails=$FAILS, backoff ${BACKOFF}s)"
       [ -n "$NPID" ] && kill "$NPID" 2>/dev/null
+      sleep "$BACKOFF"
     fi
   fi
   sleep 5

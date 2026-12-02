@@ -24,6 +24,25 @@ if [ "$ok" = "1" ]; then
   log "healthy $WEB_URL"; exit 0
 fi
 
+# Cooldown: when only the public web leg fails (VM-side GET is unreliable and
+# localhost.run burst exhaustion kills tunnels fast), restarting every 2 min
+# burns more burst and keeps the demo down. If the local stack is healthy
+# (API + proxy WS) and we restarted <10 min ago, let the burst replenish.
+LAST_RESTART_FILE="$FREE/last-restart.epoch"
+NOW_EPOCH=$(date +%s)
+LAST_RESTART=$(cat "$LAST_RESTART_FILE" 2>/dev/null || echo 0)
+LOCAL_OK=1
+[ "$(curl -s -m 8 -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/api/config 2>/dev/null)" = "200" ] || LOCAL_OK=0
+[ "$(curl -s -m 8 -o /dev/null -w '%{http_code}' -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' -H 'Sec-WebSocket-Version: 13' http://127.0.0.1:8890/ 2>/dev/null)" = "101" ] || LOCAL_OK=0
+MANAGER_ALIVE=0
+MPID=$(cat "$FREE/tunnel-manager.pid" 2>/dev/null)
+[ -n "$MPID" ] && kill -0 "$MPID" 2>/dev/null && MANAGER_ALIVE=1
+if [ "$LOCAL_OK" = "1" ] && [ "$MANAGER_ALIVE" = "1" ] && [ $((NOW_EPOCH - LAST_RESTART)) -lt 600 ]; then
+  log "cooldown: local stack healthy, web leg failing, last restart $((NOW_EPOCH - LAST_RESTART))s ago — letting tunnel burst replenish"
+  exit 0
+fi
+echo "$NOW_EPOCH" > "$LAST_RESTART_FILE"
+
 log "unhealthy (web=$WEB_URL) — running start-free.sh"
 bash "$FREE/start-free.sh" >> "$FREE/watchdog.log" 2>&1
 NEW_URL=$(sed -n 's/^web: //p' "$FH/PUBLIC-URL.txt" 2>/dev/null)

@@ -13,7 +13,17 @@ const server = http.createServer((req, res) => {
     res.writeHead(ur.statusCode, ur.headers);
     ur.pipe(res);
   });
-  up.on('error', () => { res.writeHead(502); res.end('api down'); });
+  // The API restarts on every tunnel flip (~70s): an upstream error can land
+  // after response headers were already sent. Guard every write so the
+  // proxy process itself never dies from ERR_HTTP_HEADERS_SENT.
+  up.setTimeout(20_000, () => up.destroy(new Error('upstream timeout')));
+  up.on('error', () => {
+    if (!res.headersSent) { res.writeHead(502); res.end('api down'); }
+    else res.destroy();
+  });
+  req.on('error', () => up.destroy());
+  res.on('error', () => up.destroy());
+  res.on('close', () => { if (!res.writableEnded) up.destroy(); });
   req.pipe(up);
 });
 

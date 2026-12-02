@@ -13,11 +13,12 @@ export async function mountPayer(el, { getInvoice, ensureInvoice, onPayStart, ap
     </div>
     <div id="pw-body"><p class="muted">${L('Loading wallet…', 'Memuat wallet…')}</p></div>`;
   const body = el.querySelector('#pw-body');
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const setStep = (n, txt, ok = false) => {
     const s = el.querySelector('#pw-s' + n);
-    if (s) s.innerHTML = ok ? `<strong style="color:var(--ok)">✓ ${txt}</strong>` : txt;
+    if (s) s.innerHTML = ok ? `<strong style="color:var(--ok)">✓ ${esc(txt)}</strong>` : esc(txt);
   };
-  const err = (msg) => { body.innerHTML = `<div class="error-box">${msg}</div>`; };
+  const err = (msg) => { body.innerHTML = `<div class="error-box">${esc(msg)}</div>`; };
 
   if (!window.crossOriginIsolated) {
     return err(L('This browser context cannot run the WASM wallet (cross-origin isolation unavailable). Use the demo payer or copy the invoice into an external Fiber wallet.',
@@ -25,7 +26,7 @@ export async function mountPayer(el, { getInvoice, ensureInvoice, onPayStart, ap
   }
 
   let mod;
-  try { mod = await import('./payer-bundle.js?v=20261202m'); }
+  try { mod = await import('./payer-bundle.js?v=20261202o'); }
   catch (e) { return err(L('Wallet bundle failed to load: ', 'Bundle wallet gagal dimuat: ') + e.message); }
 
   const wallet = mod.createWallet({
@@ -91,7 +92,7 @@ export async function mountPayer(el, { getInvoice, ensureInvoice, onPayStart, ap
         <a class="btn small accent" target="_blank" rel="noopener" href="${FAUCET}">${L('Open testnet faucet', 'Buka faucet testnet')}</a>
         <button class="btn small" id="pw-open" ${enough ? '' : 'disabled'}>${L('Open channel', 'Buka channel')} (${plan.funding.toLocaleString()} CKB)</button>
       </div>
-      <p class="hint">${L('Keys stay in this browser (demo-grade storage). Clearing site data creates a new wallet identity.', 'Kunci tersimpan di browser ini (penyimpanan demo). Menghapus data situs membuat identitas wallet baru.')}</p>`;
+      <p class="hint">${L('Demo testnet keys are stored in this browser only — never send real funds to this wallet. Clearing site data creates a new wallet identity.', 'Kunci demo testnet hanya tersimpan di browser ini — jangan pernah kirim dana asli ke wallet ini. Menghapus data situs membuat identitas wallet baru.')}</p>`;
     body.querySelector('#pw-copy').onclick = async () => { await navigator.clipboard.writeText(address).catch(() => {}); };
     const openBtn = body.querySelector('#pw-open');
     if (openBtn) openBtn.onclick = async () => {
@@ -115,6 +116,12 @@ export async function mountPayer(el, { getInvoice, ensureInvoice, onPayStart, ap
     if (btn) btn.disabled = true;
     try {
       const inv = getInvoice() || invoice;
+      // Re-verify channel liquidity right before sending: the channel may
+      // have been drained or closed since the funding screen rendered.
+      const ch = await wallet.channel();
+      if (wallet.channelReadyLocalCkb(ch) < inv.amountCkb) {
+        throw new Error(L('Channel liquidity is below the invoice amount — top up and try again.', 'Likuiditas channel di bawah nominal invoice — tambah dana dan coba lagi.'));
+      }
       await wallet.pay(inv.invoiceAddress);
       setStep(4, L('Success', 'Berhasil'), true);
       body.innerHTML = `<div class="unlock-box">✓ ${L('Payment sent from your browser wallet — watch the receipt above flip to Settled.', 'Pembayaran terkirim dari wallet browser Anda — lihat struk di atas berubah jadi Settled.')}</div>`;

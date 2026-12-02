@@ -8,6 +8,12 @@ seconds, 1% fee, no PayPal wait.
 
 Built for the **Fiber Network Product Hackathon** ("Show Me the Use Case", CKBoost).
 
+**Live demo:** https://bayusd.github.io/nyebrang/ · **Demo video (122s):** https://github.com/bayusd/nyebrang/releases/download/demo-video-v1/nyebrang-demo.mp4
+
+Judge path: open the demo → "Demo store" shows Sari Surf Bali products with photos →
+tap **Pay** on any product → pay with the demo payer button (or the in-browser Fiber
+wallet) → watch the payment settle in seconds and the digital delivery unlock.
+
 ## The problem
 
 Indonesia's QRIS Cross-Border reaches only six corridors (MY/TH/SG/CN + JP/KR).
@@ -43,6 +49,13 @@ node seed.mjs              # demo store "Sari Surf Bali"
 
 Open http://127.0.0.1:8787 — try the demo store, pay with the demo payer node or the
 in-browser wallet.
+
+The in-browser payer wallet is bundled with esbuild (rebuild after changing
+`web/payer-src/payer-entry.js`):
+
+```bash
+cd web/payer-src && npm install && npm run build   # writes ../payer-bundle.js
+```
 
 ## Layout
 

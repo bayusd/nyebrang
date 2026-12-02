@@ -38,13 +38,17 @@ export async function sendCkb(toAddress, amountShannons) {
   return hash;
 }
 
+// Returns 'committed' | 'rejected' | 'pending'. Never throws: a timeout or
+// RPC hiccup must not mark a withdrawal failed while its tx may still commit.
 export async function waitCommitted(hash, tries = 40) {
   for (let i = 0; i < tries; i++) {
-    const r = await client.getTransaction(hash);
-    if (r?.txStatus?.status === 'committed') return true;
-    if (r?.txStatus?.status === 'rejected') return false;
+    try {
+      const r = await client.getTransaction(hash);
+      if (r?.txStatus?.status === 'committed') return 'committed';
+      if (r?.txStatus?.status === 'rejected') return 'rejected';
+    } catch { /* transient RPC error: keep waiting */ }
     await new Promise((res) => setTimeout(res, 5000));
   }
-  return false;
+  return 'pending';
 }
 export const getPayoutAddress = () => payoutAddress;
