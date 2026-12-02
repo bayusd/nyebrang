@@ -25,7 +25,7 @@ export async function mountPayer(el, { getInvoice, ensureInvoice, onPayStart, ap
   }
 
   let mod;
-  try { mod = await import('./payer-bundle.js?v=20261202k'); }
+  try { mod = await import('./payer-bundle.js?v=20261202l'); }
   catch (e) { return err(L('Wallet bundle failed to load: ', 'Bundle wallet gagal dimuat: ') + e.message); }
 
   const wallet = mod.createWallet({
@@ -82,7 +82,7 @@ export async function mountPayer(el, { getInvoice, ensureInvoice, onPayStart, ap
     setStep(2, enough ? `${bal.toLocaleString()} CKB` : `${bal.toLocaleString()} / ${plan.needBalance.toLocaleString()} CKB`, enough);
     body.innerHTML = `
       <p>${L('Send testnet CKB to your browser wallet address:', 'Kirim CKB testnet ke alamat wallet browser Anda:')}</p>
-      <div class="copyable"><input readonly value="${address}"><button class="btn small" id="pw-copy">${L('Copy', 'Salin')}</button></div>
+      <div class="copyable"><input readonly id="pw-address" value="${address}"><button class="btn small" id="pw-copy">${L('Copy', 'Salin')}</button></div>
       <p class="hint">${L(`You need ≥ ${plan.needBalance.toLocaleString()} CKB (channel ${plan.funding.toLocaleString()} + change-cell buffer). One faucet claim (10,000 CKB) covers this item. Balance refreshes automatically.`,
         `Anda butuh ≥ ${plan.needBalance.toLocaleString()} CKB (channel ${plan.funding.toLocaleString()} + buffer change-cell). Satu klaim faucet (10.000 CKB) cukup untuk item ini. Saldo ter-refresh otomatis.`)}</p>
       <div class="share-row">
