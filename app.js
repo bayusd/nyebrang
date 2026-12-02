@@ -101,15 +101,22 @@ function toast(msg) {
   const d = document.createElement('div'); d.className = 'toast'; d.textContent = msg;
   document.body.appendChild(d); setTimeout(() => d.remove(), 3200);
 }
+const NET_ERR = () => new Error(lang === 'id'
+  ? 'Koneksi bermasalah — server demo sedang tidak terjangkau. Coba lagi sebentar lagi.'
+  : 'Connection problem — the demo server is unreachable right now. Please retry in a moment.');
 async function api(path, opts = {}) {
   const token = localStorage.getItem('nyebrang-token');
+  const method = opts.method || 'GET';
   const attempt = async (base) => {
+    // Split hosting with no resolved tunnel yet: don't fire at the Pages
+    // origin (it would 404); treat as a network miss and re-resolve.
+    if (!base && location.hostname.endsWith('github.io')) { const err = NET_ERR(); err.network = true; throw err; }
     const ctl = new AbortController();
-    const t = setTimeout(() => ctl.abort(), 8000);
+    const t = setTimeout(() => ctl.abort(), opts.timeout || 8000);
     let r;
     try {
       r = await fetch(base + path, {
-        method: opts.method || 'GET',
+        method,
         signal: ctl.signal,
         // No Content-Type on bodyless requests: keeps GETs "simple" (no CORS
         // preflight), which matters when the API tunnel rotates frequently.
@@ -118,28 +125,48 @@ async function api(path, opts = {}) {
         headers: { ...(opts.body ? { 'Content-Type': 'text/plain' } : {}), ...(opts.auth && token ? { Authorization: `Bearer ${token}` } : {}) },
         body: opts.body ? JSON.stringify(opts.body) : undefined,
       });
+    } catch (e) {
+      // No HTTP response received (network down / tunnel rotated / timeout).
+      const err = NET_ERR(); err.network = true; throw err;
     } finally { clearTimeout(t); }
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+    if (!r.ok) {
+      const err = new Error(j.error || (r.status >= 500 ? NET_ERR().message : `HTTP ${r.status}`));
+      err.status = r.status;
+      err.retryable = r.status >= 500 || r.status === 429;
+      throw err;
+    }
     return j;
   };
+  // Retry policy: 4xx answers are final (retrying a 404 for 3 minutes helps
+  // nobody). Network errors and 5xx retry with tunnel re-resolution. POSTs
+  // retry only when no HTTP response arrived, and callers can opt out
+  // entirely (withdraw / create-link) to avoid duplicate side effects.
+  const maxAttempts = opts.noRetry ? 1 : (opts.retries ?? (method === 'GET' ? 8 : 3));
   let lastErr;
-  const maxAttempts = (opts.method && opts.method !== 'GET') ? 4 : 16;
   for (let i = 0; i < maxAttempts; i++) {
     try { return await attempt(API); }
     catch (e) {
       lastErr = e;
+      const retryable = e.network || e.retryable;
+      if (!retryable || i === maxAttempts - 1) throw e;
+      if (method !== 'GET' && !e.network) throw e;
       // Split hosting: the API tunnel may have rotated — re-resolve and retry.
-      if (window.NYEBRANG_API) {
+      if (window.NYEBRANG_RERESOLVE) {
+        try { API = await window.NYEBRANG_RERESOLVE(); } catch {}
+      } else if (window.NYEBRANG_API) {
         try {
           const p = await (await fetch('https://raw.githubusercontent.com/bayusd/nyebrang/gh-pages/api-base.json?t=' + Date.now())).json();
           if (p?.api) { API = p.api.replace(/\/$/, ''); window.NYEBRANG_API = API; }
         } catch {}
       }
-      await new Promise((r) => setTimeout(r, 3000));
+      await new Promise((r) => setTimeout(r, 2500));
     }
   }
   throw lastErr;
+}
+function errorBox(msg) {
+  return `<div class="error-box"><p style="margin:0 0 10px">${esc(msg)}</p><button class="btn small secondary" onclick="location.reload()">${lang === 'id' ? 'Coba lagi' : 'Retry'}</button></div>`;
 }
 function qrSvg(text, size = 260) {
   try {
@@ -175,7 +202,7 @@ function viewLanding() {
     <div class="card"><table>
       <tr>${t('cmpHead').map((h) => `<th>${h}</th>`).join('')}</tr>
       <tr><td><strong>Nyebrang (Fiber)</strong></td><td>Anywhere a Fiber wallet runs</td><td><strong>$0.20 (1%)</strong></td><td><strong>Seconds, final</strong></td></tr>
-      <tr><td>QRIS Cross-Border</td><td>MY · TH · SG · CN (+JP/KR)</td><td>Low (domestic MDR bands)</td><td>Instant, corridor-limited</td></tr>
+      <tr><td>QRIS Cross-Border</td><td>MY · TH · SG · CN (+JP/KR)</td><td>Low (domestic MDR bands)</td><td>Instant notification; funds T+1, corridor-limited</td></tr>
       <tr><td>PayPal</td><td>Global</td><td>≈$1.48+ (4.4% + 3% FX)</td><td>Days to bank</td></tr>
       <tr><td>Stripe</td><td>Invite-only in Indonesia</td><td>—</td><td>—</td></tr>
     </table>
@@ -193,6 +220,7 @@ function linkCard(l) {
   const price = l.priceUsd ? `<div class="price">${fmtUsd(l.priceUsd)} <span class="idr">≈ ${fmtIdr(l.priceIdr)}</span></div>` : `<div class="price">${t('openAmount')}</div>`;
   const tag = l.kind === 'confirm' ? `<span class="tag confirm">${lang === 'id' ? 'konfirmasi dulu' : 'confirm-first'}</span>` : l.kind === 'tip' ? `<span class="tag tip">tip</span>` : `<span class="tag">instant</span>`;
   return `<div class="card">
+    ${l.image ? `<img class="prod-img" src="${esc(l.image)}" alt="${esc(l.title)}" loading="lazy">` : ''}
     ${tag}
     <h3 style="margin-top:8px">${esc(l.title)}</h3>
     <p class="muted">${esc(l.description)}</p>
@@ -202,36 +230,51 @@ function linkCard(l) {
   </div>`;
 }
 
+let ratesCache = null;
+async function ratesNote() {
+  try {
+    if (!ratesCache) ratesCache = await api('/api/rates', { retries: 2 });
+    if (ratesCache?.source && String(ratesCache.source).includes('sample')) {
+      return `<p class="hint">⚠️ ${lang === 'id' ? 'Rate referensi saat ini memakai nilai sampel (feed live tidak terjangkau); nominal testnet dihitung dari rate ini.' : 'Reference rates are sample values right now (live feed unreachable); testnet amounts use these rates.'}</p>`;
+    }
+  } catch {}
+  return '';
+}
+
 async function loadStoreInto(elId, slug) {
   const el = document.getElementById(elId);
   try {
     const { seller, links } = await api(`/api/store/${slug}`);
     if (!document.getElementById(elId)) return;
-    el.innerHTML = `<div class="grid cols3">${links.map(linkCard).join('')}</div>`;
-  } catch (e) { if (document.getElementById(elId)) el.innerHTML = `<div class="error-box">${esc(e.message)}</div>`; }
+    el.innerHTML = `<div class="grid cols3">${links.map(linkCard).join('')}</div>` + (await ratesNote());
+  } catch (e) { if (document.getElementById(elId)) el.innerHTML = errorBox(e.message); }
 }
 
 async function viewStore(slug) {
+  const seq = routeSeq;
   app.innerHTML = `<p class="muted">${t('loading')}</p>`;
   try {
     const { seller, links } = await api(`/api/store/${slug}`);
+    if (seq !== routeSeq) return;
     app.innerHTML = `
       <div class="seller-head"><div class="avatar">${esc(seller.name[0] || 'S')}</div>
       <div><h2 style="margin:0">${esc(seller.name)}</h2><p class="muted" style="margin:2px 0">${esc(seller.bio)}</p></div></div>
-      <div class="grid cols3">${links.map(linkCard).join('')}</div>`;
-  } catch (e) { app.innerHTML = `<div class="error-box">${esc(e.message)}</div>`; }
+      <div class="grid cols3">${links.map(linkCard).join('')}</div>` + (await ratesNote());
+  } catch (e) { app.innerHTML = errorBox(e.message); }
 }
 
 // ---------- Pay page ----------
 async function viewPay(sellerSlug, linkSlug) {
   stopPoll();
+  const seq = routeSeq;
   app.innerHTML = `<p class="muted">${t('loading')}</p>`;
   let link;
   try {
     const storeData = await api(`/api/store/${sellerSlug}`);
+    if (seq !== routeSeq) return;
     link = storeData.links.find((l) => l.slug === linkSlug);
     if (!link) throw new Error('link not found');
-  } catch (e) { app.innerHTML = `<div class="error-box">${esc(e.message)}</div>`; return; }
+  } catch (e) { if (seq === routeSeq) app.innerHTML = errorBox(e.message); return; }
 
   const priceHtml = link.priceUsd
     ? `<div class="price">${fmtUsd(link.priceUsd)} <span class="idr">≈ ${fmtIdr(link.priceIdr)}</span></div>`
@@ -244,6 +287,7 @@ async function viewPay(sellerSlug, linkSlug) {
       <div class="card">
         <div class="seller-head" style="margin-bottom:10px"><div class="avatar">${esc(link.seller.name[0])}</div>
         <div><strong>${esc(link.seller.name)}</strong><div class="muted" style="font-size:13px">${esc(link.seller.bio)}</div></div></div>
+        ${link.image ? `<img class="prod-img pay-img" src="${esc(link.image)}" alt="${esc(link.title)}">` : ''}
         <h2 style="margin:6px 0">${esc(link.title)}</h2>
         <p class="muted">${esc(link.description)}</p>
         ${priceHtml}
@@ -274,17 +318,26 @@ async function viewPay(sellerSlug, linkSlug) {
   let invoice = null;
   let payClickedAt = null;
   let firstChangeAt = null;
+  // Per-buyer invoice: this session creates its own invoice + claim token, so
+  // settlement and delivery bind to the buyer who actually paid.
   async function loadInvoice(amountUsd = null) {
     const holder = document.getElementById('qrHolder');
+    if (!holder) return;
     try {
-      const data = amountUsd
-        ? await api(`/api/links/${link.id}/invoice`, { method: 'POST', body: { amountUsd } })
-        : await api(`/api/links/${link.id}`);
+      const data = await api(`/api/links/${link.id}/invoice`, {
+        method: 'POST',
+        body: link.kind === 'tip' ? { amountUsd: amountUsd ?? 1 } : {},
+      });
       invoice = data.invoice;
       if (!invoice) { holder.innerHTML = `<p class="muted">${t('getInvoice')}</p>`; return; }
       holder.innerHTML = qrSvg(invoice.invoiceAddress);
-      document.getElementById('ckbAmt').textContent = `${t('testnetAmt')}: ${fmtCkb(invoice.amountCkb)}`;
-    } catch (e) { holder.innerHTML = `<div class="error-box">${esc(e.message)}</div>`; }
+      const amtEl = document.getElementById('ckbAmt');
+      if (amtEl) amtEl.textContent = `${t('testnetAmt')}: ${fmtCkb(invoice.amountCkb)}`;
+      const pill = document.getElementById('statusPill'); const txt = document.getElementById('statusText');
+      if (pill && txt) { pill.className = 'status-pill waiting'; txt.textContent = t('waiting'); }
+      const res = document.getElementById('payResult'); if (res) res.innerHTML = '';
+      payClickedAt = null; firstChangeAt = null;
+    } catch (e) { holder.innerHTML = errorBox(e.message); }
   }
   if (link.kind === 'tip') {
     document.getElementById('qrHolder').innerHTML = `<button class="btn" id="btnTipInvoice">${t('getInvoice')}</button>`;
@@ -302,7 +355,8 @@ async function viewPay(sellerSlug, linkSlug) {
     payClickedAt = Date.now();
     try {
       if (!invoice) await loadInvoice(link.kind === 'tip' ? Number(document.getElementById('tipAmt').value || 1) : null);
-      await api('/api/demo/pay', { method: 'POST', body: { linkId: link.id } });
+      if (!invoice) throw new Error(lang === 'id' ? 'Invoice belum siap — coba lagi.' : 'Invoice not ready — please retry.');
+      await api('/api/demo/pay', { method: 'POST', body: { linkId: link.id, invoiceId: invoice.id } });
       toast(lang === 'id' ? 'Payer demo membayar…' : 'Demo payer paying…');
     } catch (err) { toast(err.message); e.target.disabled = false; }
   };
@@ -310,7 +364,7 @@ async function viewPay(sellerSlug, linkSlug) {
     const box = document.getElementById('browserWallet');
     box.innerHTML = `<div class="wallet-box"><h4>🌐 ${t('payBrowser')}</h4><p class="hint">${t('browserNote')}</p><div id="walletMount"><p class="muted">${t('loading')}</p></div></div>`;
     try {
-      const mod = await import('./payer.js?v=20261202m');
+      const mod = await import('./payer.js?v=20261202o');
       await mod.mountPayer(document.getElementById('walletMount'), {
         getInvoice: () => invoice,
         ensureInvoice: async () => { if (!invoice) await loadInvoice(link.kind === 'tip' ? Number(document.getElementById('tipAmt').value || 1) : null); return invoice; },
@@ -318,26 +372,29 @@ async function viewPay(sellerSlug, linkSlug) {
         api, lang,
       });
     } catch (err) {
-      document.getElementById('walletMount').innerHTML = `<div class="error-box">${esc(err.message)}</div>`;
+      document.getElementById('walletMount').innerHTML = errorBox(err.message);
     }
   };
 
+  let pollBusy = false;
   pollTimer = setInterval(async () => {
-    if (!invoice) return;
+    if (!invoice || pollBusy) return;
     const cd = document.getElementById('countdown');
     if (cd) {
       const left = Math.max(0, invoice.expiresAt - Date.now());
       cd.textContent = left > 0 ? `${t('expiresIn')} ${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, '0')}` : '';
     }
+    pollBusy = true;
     try {
-      const s = await api(`/api/links/${link.id}/status`);
+      const q = `?invoice=${encodeURIComponent(invoice.id)}&claim=${encodeURIComponent(invoice.claimToken || '')}`;
+      const s = await api(`/api/links/${link.id}/status${q}`, { retries: 2, timeout: 6000 });
       const pill = document.getElementById('statusPill'); const txt = document.getElementById('statusText');
       if (!pill) return stopPoll();
       if (s.status === 'Paid') {
         stopPoll();
         pill.className = 'status-pill paid'; txt.textContent = t('settled');
-        const from = payClickedAt || firstChangeAt || Date.now();
-        const secs = Math.max(1, Math.round((Date.now() - from) / 1000));
+        const from = payClickedAt || firstChangeAt;
+        const secs = from ? Math.max(1, Math.round((Date.now() - from) / 1000)) : null;
         const resultEl = document.getElementById('payResult');
         if (!resultEl) return;
         resultEl.innerHTML = `
@@ -347,7 +404,7 @@ async function viewPay(sellerSlug, linkSlug) {
             <table>
               <tr><td>${t('amount')}</td><td><strong>${fmtCkb(s.invoice.amountCkb)}</strong>${link.priceUsd ? ` · ${fmtUsd(link.priceUsd)}` : ''}</td></tr>
               <tr><td>${t('paymentHash')}</td><td class="mono">${esc(s.invoice.paymentHash)}</td></tr>
-              <tr><td>${t('settleIn')}</td><td>${secs}${t('seconds')}</td></tr>
+              <tr><td>${t('settleIn')}</td><td>${secs != null ? secs + t('seconds') : '—'}</td></tr>
               <tr><td>${t('feeSaved')}</td><td>1% = ${link.priceUsd ? fmtUsd(link.priceUsd * 0.01) : '—'}</td></tr>
             </table>
           </div>
@@ -361,6 +418,7 @@ async function viewPay(sellerSlug, linkSlug) {
         txt.textContent = lang === 'id' ? 'Kedaluwarsa — buat invoice baru' : 'Expired — create a new invoice';
       }
     } catch {}
+    finally { pollBusy = false; }
   }, 2000);
 }
 
@@ -378,31 +436,33 @@ async function viewDashboard() {
     };
     return;
   }
+  const seq = routeSeq;
   app.innerHTML = `<p class="muted">${t('loading')}</p>`;
   let d;
   try { d = await api('/api/dashboard', { auth: true }); }
   catch (e) { localStorage.removeItem('nyebrang-token'); return viewDashboard(); }
+  if (seq !== routeSeq) return;
   const rates = await api('/api/rates').catch(() => ({ ckbUsd: 0, usdIdr: 0 }));
   const usd = (ckb) => rates.ckbUsd ? fmtUsd(ckb * rates.ckbUsd) : '';
-  const held = d.links.filter((l) => l.invoiceStatus === 'Received');
+  const held = d.links.flatMap((l) => (l.heldInvoices || []).map((h) => ({ link: l, invoice: h })));
   app.innerHTML = `
     <div class="seller-head"><div class="avatar">${esc(d.seller.name[0])}</div>
-      <div><h2 style="margin:0">${esc(d.seller.name)}</h2><p class="muted" style="margin:2px 0">nyebrang.link/${esc(d.seller.slug)} · <a href="#/s/${d.seller.slug}">${t('viewStore')}</a></p></div></div>
+      <div><h2 style="margin:0">${esc(d.seller.name)}</h2><p class="muted" style="margin:2px 0">${esc(location.origin + location.pathname)}#/s/${esc(d.seller.slug)} · <a href="#/s/${d.seller.slug}">${t('viewStore')}</a></p></div></div>
     <div class="balance-cards">
       <div class="card"><div class="lbl">${t('balanceAvail')}</div><div class="num">${fmtCkb(d.balance.availableCkb)}</div><div class="muted">≈ ${usd(d.balance.availableCkb)}</div></div>
       <div class="card"><div class="lbl">${t('balanceEarned')}</div><div class="num">${fmtCkb(d.balance.earnedCkb)}</div><div class="muted">≈ ${usd(d.balance.earnedCkb)}</div></div>
       <div class="card"><div class="lbl">${t('balanceOut')}</div><div class="num">${fmtCkb(d.balance.withdrawnCkb)}</div><div class="muted">≈ ${usd(d.balance.withdrawnCkb)}</div></div>
     </div>
     ${held.length ? `<div class="card" style="margin-bottom:18px;border-color:#f3dfae"><h3>🛡️ ${t('heldPayments')}</h3>
-      ${held.map((l) => `<div class="feed-item"><span><strong>${esc(l.title)}</strong> · ${fmtCkb(l.invoiceAmountCkb)}</span><button class="btn small accent" data-confirm="${l.id}">${t('confirmBtn')}</button></div>`).join('')}</div>` : ''}
+      ${held.map(({ link: l, invoice: h }) => `<div class="feed-item"><span><strong>${esc(l.title)}</strong> · ${fmtCkb(h.amountCkb)}</span><button class="btn small accent" data-confirm="${l.id}" data-invoice="${h.id}">${t('confirmBtn')}</button></div>`).join('')}</div>` : ''}
     <div class="grid cols2">
       <div class="card"><h3>${t('feedTitle')}</h3>
-        ${d.payments.length ? d.payments.map((p) => `<div class="feed-item"><span><strong>${esc(p.linkTitle)}</strong><br><span class="muted">${fmtTime(p.settledAt)} · <span class="mono">${short(p.paymentHash)}</span></span></span><span style="text-align:right"><strong>+${fmtCkb(p.netCkb)}</strong><br><span class="muted">fee ${fmtCkb(p.feeCkb)}</span></span></div>`).join('') : `<p class="muted">—</p>`}
+        ${d.payments.length ? d.payments.map((p) => `<div class="feed-item"><span><strong>${esc(p.linkTitle)}</strong><br><span class="muted">${fmtTime(p.settledAt)} · <span class="mono">${esc(short(p.paymentHash))}</span></span></span><span style="text-align:right"><strong>+${fmtCkb(p.netCkb)}</strong><br><span class="muted">fee ${fmtCkb(p.feeCkb)}</span></span></div>`).join('') : `<p class="muted">—</p>`}
       </div>
       <div>
         <div class="card" style="margin-bottom:16px"><h3>${t('linksTitle')}</h3>
           ${d.links.map((l) => `<div class="feed-item"><span><strong>${esc(l.title)}</strong><br><span class="muted">${l.priceUsd ? fmtUsd(l.priceUsd) : t('openAmount')} · ${l.sold} ${t('sold')}</span></span>
-            <span class="share-row"><button class="btn small secondary" data-copy="${payUrl(d.seller.slug, l.slug)}">${t('copyLink')}</button>
+            <span class="share-row"><button class="btn small secondary" data-copy="${esc(payUrl(d.seller.slug, l.slug))}">${t('copyLink')}</button>
             <a class="btn small" href="#/pay/${d.seller.slug}/${l.slug}">${t('payNow')}</a></span></div>`).join('')}
           <p style="margin-top:14px"><a class="btn" href="#/create">+ ${t('createLink')}</a></p>
         </div>
@@ -412,28 +472,36 @@ async function viewDashboard() {
             <div class="field"><label>CKB</label><input name="amountCkb" type="number" min="61" step="1" value="61" required><p class="hint">Min 61 CKB (cell minimum). Settles on-chain from the Nyebrang payout wallet.</p></div>
             <button class="btn" type="submit">${t('withdrawBtn')}</button>
           </form>
-          ${d.withdrawals.map((w) => `<div class="feed-item"><span>${fmtCkb(w.amountCkb)} → <span class="mono">${short(w.address)}</span></span><span>${w.txHash ? `<a href="https://pudge.explorer.nervos.org/transaction/${w.txHash}" target="_blank" rel="noopener">${w.status}</a>` : w.status}</span></div>`).join('')}
+          ${d.withdrawals.map((w) => `<div class="feed-item"><span>${fmtCkb(w.amountCkb)} → <span class="mono">${esc(short(w.address))}</span></span><span>${w.txHash ? `<a href="https://pudge.explorer.nervos.org/transaction/${w.txHash}" target="_blank" rel="noopener">${w.status}</a>` : w.status}</span></div>`).join('')}
         </div>
       </div>
     </div>`;
   app.querySelectorAll('[data-copy]').forEach((b) => b.onclick = async () => { await navigator.clipboard.writeText(b.dataset.copy).catch(() => {}); toast('Link copied'); });
   app.querySelectorAll('[data-confirm]').forEach((b) => b.onclick = async () => {
     b.disabled = true;
-    try { await api(`/api/links/${b.dataset.confirm}/confirm`, { method: 'POST', auth: true }); toast('Released ✓'); route(); }
+    try { await api(`/api/links/${b.dataset.confirm}/confirm`, { method: 'POST', auth: true, body: { invoiceId: b.dataset.invoice } }); toast('Released ✓'); route(); }
     catch (e) { toast(e.message); b.disabled = false; }
   });
   document.getElementById('withdrawForm').onsubmit = async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
     try {
-      const w = await api('/api/withdraw', { method: 'POST', auth: true, body: { address: f.get('address'), amountCkb: Number(f.get('amountCkb')) } });
+      const w = await api('/api/withdraw', { method: 'POST', auth: true, noRetry: true, body: { address: f.get('address'), amountCkb: Number(f.get('amountCkb')) } });
       toast(`Withdraw sent: ${short(w.txHash)}`); route();
     } catch (err) { toast(err.message); }
   };
+  // Soft refresh must never wipe a half-typed withdrawal form.
+  const wf = document.getElementById('withdrawForm');
+  if (wf) wf.addEventListener('input', () => { wf.dataset.dirty = '1'; });
   pollTimer = setInterval(() => { if (location.hash.startsWith('#/dashboard')) viewDashboardSoft(); }, 8000);
 }
 let dashBusy = false;
-async function viewDashboardSoft() { if (dashBusy) return; dashBusy = true; try { await viewDashboard(); } finally { dashBusy = false; } }
+async function viewDashboardSoft() {
+  if (dashBusy) return;
+  const wf = document.getElementById('withdrawForm');
+  if (wf && (wf.dataset.dirty || wf.contains(document.activeElement))) return;
+  dashBusy = true; try { await viewDashboard(); } finally { dashBusy = false; }
+}
 
 // ---------- Create link ----------
 function viewCreate() {
@@ -464,7 +532,7 @@ function viewCreate() {
       delivery: f.get('delivery') ? { payload: f.get('delivery') } : undefined,
     };
     try {
-      const { link, invoice } = await api('/api/links', { method: 'POST', auth: true, body });
+      const { link, invoice } = await api('/api/links', { method: 'POST', auth: true, noRetry: true, body });
       const url = payUrl(link.seller.slug, link.slug);
       const waText = encodeURIComponent(`${link.title} — ${link.priceUsd ? fmtUsd(link.priceUsd) : ''} · ${url}`);
       document.getElementById('createResult').innerHTML = `
@@ -482,27 +550,32 @@ function viewCreate() {
 // ---------- LSP status ----------
 async function viewLsp() {
   stopPoll();
+  const seq = routeSeq;
   app.innerHTML = `<h2>${t('lspTitle')}</h2><p class="sub muted">${t('lspSub')}</p><div id="lspBody"><p class="muted">${t('loading')}</p></div>`;
   try {
     const s = await api('/api/lsp/status');
+    if (seq !== routeSeq) return;
     document.getElementById('lspBody').innerHTML = `
       <div class="balance-cards">
-        <div class="card"><div class="lbl">${t('nodeVersion')}</div><div class="num">fnn ${esc(s.version || '—')}</div><div class="muted mono">${short(s.pubkey)}</div></div>
+        <div class="card"><div class="lbl">${t('nodeVersion')}</div><div class="num">fnn ${esc(s.version || '—')}</div><div class="muted mono">${esc(short(s.pubkey))}</div></div>
         <div class="card"><div class="lbl">${t('peers')}</div><div class="num">${s.peers}</div></div>
         <div class="card"><div class="lbl">${t('channels')}</div><div class="num">${s.channels.length}</div></div>
-        <div class="card"><div class="lbl">${t('payoutWallet')}</div><div class="num">${s.payoutBalanceCkb != null ? fmtCkb(s.payoutBalanceCkb) : '—'}</div><div class="muted mono">${short(s.payoutWallet)}</div></div>
+        <div class="card"><div class="lbl">${t('payoutWallet')}</div><div class="num">${s.payoutBalanceCkb != null ? fmtCkb(s.payoutBalanceCkb) : '—'}</div><div class="muted mono">${esc(short(s.payoutWallet))}</div></div>
       </div>
       <div class="card"><h3>${t('channels')}</h3><table>
         <tr><th>Channel</th><th>State</th><th>LSP side</th><th>Peer side</th><th>Funding tx</th></tr>
-        ${s.channels.map((c) => `<tr><td class="mono">${short(c.id)}</td><td><span class="tag">${esc(c.state)}</span></td><td>${fmtCkb(c.localCkb)}</td><td>${fmtCkb(c.remoteCkb)}</td><td>${c.outpoint ? `<a href="https://pudge.explorer.nervos.org/transaction/${c.outpoint.slice(0, 66)}" target="_blank" rel="noopener">${short(c.outpoint.slice(0, 66))}</a>` : '—'}</td></tr>`).join('')}
+        ${s.channels.map((c) => `<tr><td class="mono">${esc(short(c.id))}</td><td><span class="tag">${esc(c.state)}</span></td><td>${fmtCkb(c.localCkb)}</td><td>${fmtCkb(c.remoteCkb)}</td><td>${c.outpoint ? `<a href="https://pudge.explorer.nervos.org/transaction/${c.outpoint.slice(0, 66)}" target="_blank" rel="noopener">${esc(short(c.outpoint.slice(0, 66)))}</a>` : '—'}</td></tr>`).join('')}
       </table>
-      <p class="hint">Channel funding transactions are on CKB Pudge testnet — click through to verify. Payments move off-chain inside these channels and settle to L1 on close.</p></div>`;
-  } catch (e) { document.getElementById('lspBody').innerHTML = `<div class="error-box">${esc(e.message)}</div>`; }
+      <p class="hint">Channel funding transactions are on CKB Pudge testnet — click through to verify. Payments move off-chain inside these channels and settle to L1 on close.</p>
+      <p class="hint">${lang === 'id' ? 'Topologi demo: pembeli → LSP Nyebrang (channel langsung). Saldo penjual di demo dipegang wallet payout Nyebrang (custodial, testnet); produksi menargetkan payout self-custodial ke wallet penjual.' : 'Demo topology: buyer → Nyebrang LSP (direct channel). Demo seller balances are held by the Nyebrang payout wallet (custodial, testnet); production targets self-custodial payout to the seller wallet.'}</p></div>`;
+  } catch (e) { document.getElementById('lspBody').innerHTML = errorBox(e.message); }
 }
 
 // ---------- Router ----------
+let routeSeq = 0;
 function route() {
   stopPoll();
+  routeSeq++;
   const h = location.hash || '#/';
   const pay = h.match(/^#\/pay\/([\w-]+)\/([\w-]+)/);
   const store = h.match(/^#\/s\/([\w-]+)/);
