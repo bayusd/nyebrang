@@ -481,9 +481,9 @@ const server = createServer(async (req, res) => {
           console.log(`[demo-pay] payer outbound ${outbound.toFixed(1)} CKB, need ${need.toFixed(1)}, target ${target.toFixed(1)}`);
           if (outbound < target) {
             const payerInfo = await demoPayer.nodeInfo();
-            // fnn routable max << local_balance; chunk at 500 CKB so the
+            // fnn routable max << local_balance; chunk at 300 CKB so the
             // keysend routes. Bigger shortfalls are rebalance.mjs's job.
-            const topUp = Math.min(500, Math.ceil(target - outbound + 3000));
+            const topUp = Math.min(300, Math.ceil(target - outbound + 3000));
             console.log(`[demo-pay] payer outbound ${outbound.toFixed(1)} < need ${need.toFixed(1)} — keysend ${topUp} CKB from LSP`);
             await lsp.call('send_payment', {
               target_pubkey: payerInfo.pubkey,

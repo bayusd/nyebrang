@@ -75,8 +75,8 @@ for (let i = 0; i < 12 && outbound < MIN_OUT; i++) {
   const avail = (await lspLocalTowardB()) - LSP_RESERVE;
   if (avail < 50) { console.log('keysend: LSP reserve reached'); break; }
   // fnn's routable max runs well below local_balance (reserves/pending
-  // HTLCs); chunk keysends at 500 CKB so they actually route.
-  const amt = Math.floor(Math.min(avail, MIN_OUT - outbound + 100, 500));
+  // HTLCs) and shrinks as we send; chunk keysends at 300 CKB so they route.
+  const amt = Math.floor(Math.min(avail, MIN_OUT - outbound + 100, 300));
   if (amt < 50) { console.log('keysend: amount too small'); break; }
   console.log(`keysend LSP->payer ${amt.toFixed(1)} CKB (avail ${avail.toFixed(1)})`);
   const res = await retry(() => A.call('send_payment', {
