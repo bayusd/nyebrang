@@ -4006,7 +4006,8 @@ function createWallet({ apiBase = "", onEvent = () => {
     async channel() {
       const chs = await fiber.listChannels({}).catch(() => null);
       const list = chs?.channels ?? [];
-      return list.find((c) => c.pubkey === config.lspPubkey) ?? list[0] ?? null;
+      if (config.lspPubkey) return list.find((c) => c.pubkey === config.lspPubkey) ?? null;
+      return list[0] ?? null;
     },
     channelReadyLocalCkb(ch) {
       if (!ch || ch.state?.state_name !== "ChannelReady") return 0;
