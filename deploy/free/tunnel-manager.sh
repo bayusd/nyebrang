@@ -10,27 +10,34 @@ FREE="$FH/nyebrang/deploy/free"
 PEER_ID="QmQgti7Xwy8ckUAirpzLHWw7kRd4HyVysEVcDiLTGy3cXi"
 export NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost
 log() { echo "[$(date '+%F %T %Z')] $*" >> "$FREE/tunnel-manager.log"; }
+exec 9>"$FREE/tunnel-manager.lock"
+flock -n 9 || { log "another tunnel-manager holds the lock; exiting"; exit 0; }
 echo $$ > "$FREE/tunnel-manager.pid"
 
 CUR_HOST=""; CUR_PID=""; CUR_BORN=0
 OLD_PID=""
 
-mint() { # echoes "host pid"
+mint() { # echoes "host pid" (host empty on failure)
   local logf="$FREE/tunnel-mint.log"
-  : > "$logf"
-  ssh -n -o ProxyCommand="python3 $HOME/workspace/vnc/proxy-command.py %h %p" \
-    -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-    -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
-    -R 80:localhost:8890 nokey@localhost.run >> "$logf" 2>&1 &
-  local pid=$!
-  local host=""
-  for i in $(seq 1 20); do
-    host=$(grep -oE 'https://[a-z0-9.-]+\.lhr\.life' "$logf" | head -1 | sed 's|https://||')
-    [ -n "$host" ] && break
-    kill -0 "$pid" 2>/dev/null || break
-    sleep 1
+  local attempt host pid
+  for attempt in 1 2 3; do
+    : > "$logf"
+    ssh -n -o ProxyCommand="python3 $HOME/workspace/vnc/proxy-command.py %h %p" \
+      -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes \
+      -R 80:localhost:8890 nokey@localhost.run -- --output json >> "$logf" 2>&1 &
+    pid=$!
+    host=""
+    for i in $(seq 1 20); do
+      host=$(grep -oE 'https://[a-z0-9.-]+\.lhr\.life' "$logf" | head -1 | sed 's|https://||')
+      [ -n "$host" ] && break
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 1
+    done
+    [ -n "$host" ] && { echo "$host $pid"; return 0; }
+    kill "$pid" 2>/dev/null; sleep 3
   done
-  echo "$host $pid"
+  echo " 0"
 }
 
 flip() { # $1=host
@@ -57,7 +64,7 @@ while true; do
   age=$((now - CUR_BORN))
   if [ "$alive" = "0" ] || [ "$age" -ge 45 ]; then
     read -r NHOST NPID <<< "$(mint)"
-    if [ -n "$NHOST" ]; then
+    if [ -n "$NHOST" ] && [ "$NHOST" != "0" ]; then
       log "minted $NHOST (pid $NPID, prev age ${age}s alive=$alive)"
       flip "$NHOST"
       [ -n "$CUR_PID" ] && [ "$CUR_PID" != "$NPID" ] && OLD_PID="$CUR_PID"
