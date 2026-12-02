@@ -47,7 +47,7 @@ mint() { # echoes "host pid" (host empty on failure)
 probe() { # $1=host -> 0 if HTTP 200 on /api/rates through the tunnel
   [ -n "$1" ] || return 1
   local code
-  code=$(curl -s -m 6 -o /dev/null -w '%{http_code}' "https://$1/api/rates" 2>/dev/null)
+  code=$(curl -s -m 10 -o /dev/null -w '%{http_code}' "https://$1/api/rates" 2>/dev/null)
   [ "$code" = "200" ]
 }
 
@@ -122,9 +122,17 @@ while true; do
   if [ "$need" = "1" ]; then
     read -r NHOST NPID <<< "$(mint)"
     if [ -n "$NHOST" ] && [ "$NHOST" != "0" ] && verify "$NHOST"; then
-      FAILS=0
-      log "standby verified $NHOST (reason: $why, prev age ${age}s alive=$alive)"
-      promote "$NHOST" "$NPID"
+      # A merely throttled tunnel can fail one probe yet recover; flipping
+      # away from it burns burst. On a first probe failure with SSH alive,
+      # re-probe current once: flip only if it still fails.
+      if [ "$why" = "probe-fail" ] && [ "$alive" = "1" ] && probe "$CUR_HOST"; then
+        log "current $CUR_HOST recovered on re-probe; standby $NHOST discarded"
+        kill "$NPID" 2>/dev/null; PROBE_FAILS=0
+      else
+        FAILS=0
+        log "standby verified $NHOST (reason: $why, prev age ${age}s alive=$alive)"
+        promote "$NHOST" "$NPID"
+      fi
     else
       FAILS=$((FAILS+1))
       BACKOFF=$((15 * FAILS)); [ "$BACKOFF" -gt 90 ] && BACKOFF=90
