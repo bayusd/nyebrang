@@ -3964,7 +3964,7 @@ function createWallet({ apiBase = "", onEvent = () => {
           await sleep(3e3);
         }
       }
-      const yaml = testnet_template_default.replace("__BOOTNODE__", config.lspMultiaddr).replace("__RPC_URL__", config.ckbRpcUrl || `${apiBase ? apiBase : location.origin}/ckb-rpc`);
+      const yaml = testnet_template_default.replace("__BOOTNODE__", "/ip4/127.0.0.1/tcp/9").replace("__RPC_URL__", config.ckbRpcUrl || `${apiBase ? apiBase : location.origin}/ckb-rpc`);
       const keys = loadKeys();
       fiber = new oC();
       await fiber.start(yaml, keys.fiber, keys.ckb, void 0, "warn", DB_PREFIX);
@@ -3974,7 +3974,7 @@ function createWallet({ apiBase = "", onEvent = () => {
       });
       return info;
     },
-    async waitPeer(timeoutMs = 9e4) {
+    async waitPeer(timeoutMs = 24e4) {
       const t2 = Date.now();
       while (Date.now() - t2 < timeoutMs) {
         const peers = await fiber.listPeers().catch(() => null);
@@ -3983,7 +3983,18 @@ function createWallet({ apiBase = "", onEvent = () => {
           emit("peer");
           return true;
         }
-        await sleep(3e3);
+        try {
+          if (apiBase) {
+            const p2 = await (await fetch("https://raw.githubusercontent.com/bayusd/nyebrang/gh-pages/api-base.json?t=" + Date.now())).json().catch(() => null);
+            if (p2?.api) apiBase = p2.api.replace(/\/$/, "");
+          }
+          const fresh = await (await fetch(apiBase + "/api/config")).json().catch(() => null);
+          if (fresh?.lspMultiaddr) config = fresh;
+        } catch {
+        }
+        fiber.connectPeer({ address: config.lspMultiaddr, save: true }).catch(() => {
+        });
+        await sleep(4e3);
       }
       throw new Error("peer-timeout");
     },

@@ -25,7 +25,7 @@ export async function mountPayer(el, { getInvoice, ensureInvoice, onPayStart, ap
   }
 
   let mod;
-  try { mod = await import('./payer-bundle.js?v=20261202j'); }
+  try { mod = await import('./payer-bundle.js?v=20261202k'); }
   catch (e) { return err(L('Wallet bundle failed to load: ', 'Bundle wallet gagal dimuat: ') + e.message); }
 
   const wallet = mod.createWallet({
@@ -40,7 +40,7 @@ export async function mountPayer(el, { getInvoice, ensureInvoice, onPayStart, ap
     const t0 = Date.now();
     await wallet.start();
     setStep(1, `${((Date.now() - t0) / 1000).toFixed(0)}s`, true);
-    await wallet.waitPeer().catch(() => {});
+    wallet.waitPeer().catch(() => {}); // background: funding UI must not wait on peer dial
   } catch (e) {
     return err(L('Wallet failed to start: ', 'Wallet gagal mulai: ') + e.message);
   }
