@@ -473,7 +473,7 @@ const server = createServer(async (req, res) => {
         try {
           const need = Number(BigInt(fresh.amount_shannons)) / 1e8;
           const chans = (await demoPayer.listChannels()).channels || [];
-          const outbound = chans.filter(c => c.state.state_name === 'ChannelReady')
+          let outbound = chans.filter(c => c.state.state_name === 'ChannelReady')
             .reduce((s, c) => Math.max(s, Number(BigInt(c.local_balance)) / 1e8), 0);
           // fnn's effective routable outbound runs ~10% below local_balance
           // (reserves/pending), so keep a wide margin above the ticket.
@@ -481,16 +481,30 @@ const server = createServer(async (req, res) => {
           console.log(`[demo-pay] payer outbound ${outbound.toFixed(1)} CKB, need ${need.toFixed(1)}, target ${target.toFixed(1)}`);
           if (outbound < target) {
             const payerInfo = await demoPayer.nodeInfo();
-            // fnn routable max << local_balance; chunk at 300 CKB so the
-            // keysend routes. Bigger shortfalls are rebalance.mjs's job.
-            const topUp = Math.min(300, Math.ceil(target - outbound + 3000));
-            console.log(`[demo-pay] payer outbound ${outbound.toFixed(1)} < need ${need.toFixed(1)} — keysend ${topUp} CKB from LSP`);
-            await lsp.call('send_payment', {
-              target_pubkey: payerInfo.pubkey,
-              amount: '0x' + (BigInt(topUp) * 100000000n).toString(16),
-              keysend: true,
-            });
-            await new Promise(r => setTimeout(r, 4000));
+            // fnn pathfinding needs ONE LSP channel covering the keysend,
+            // so bound each chunk by the LSP's largest single channel
+            // toward the payer (a flat 300 CKB chunk failed with "no path
+            // found" once every LSP channel held <300 CKB). Loop a few
+            // chunks until the target is met; bigger shortfalls are
+            // rebalance.mjs's job.
+            for (let i = 0; i < 4 && outbound < target; i++) {
+              const lspChans = (await lsp.listChannels()).channels || [];
+              const maxSingle = lspChans
+                .filter(c => c.state.state_name === 'ChannelReady' && c.pubkey === payerInfo.pubkey)
+                .reduce((s, c) => Math.max(s, Number(BigInt(c.local_balance)) / 1e8), 0);
+              const topUp = Math.floor(Math.min(300, target - outbound + 100, maxSingle * 0.7));
+              if (topUp < 50) { console.log(`[demo-pay] LSP max single ${maxSingle.toFixed(1)} CKB too small to keysend; leaving to rebalance`); break; }
+              console.log(`[demo-pay] payer outbound ${outbound.toFixed(1)} < target ${target.toFixed(1)} — keysend ${topUp} CKB from LSP`);
+              await lsp.call('send_payment', {
+                target_pubkey: payerInfo.pubkey,
+                amount: '0x' + (BigInt(topUp) * 100000000n).toString(16),
+                keysend: true,
+              });
+              await new Promise(r => setTimeout(r, 4000));
+              const chans2 = (await demoPayer.listChannels()).channels || [];
+              outbound = chans2.filter(c => c.state.state_name === 'ChannelReady')
+                .reduce((s, c) => Math.max(s, Number(BigInt(c.local_balance)) / 1e8), 0);
+            }
           }
         } catch (e) { console.error('[demo-pay] liquidity top-up failed:', e.message); }
         let pay;
