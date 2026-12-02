@@ -36,18 +36,85 @@ await initPayout(process.env.PAYOUT_KEY_PATH || join(ROOT, 'server', 'payout-key
 const lspInfo = await lsp.nodeInfo().catch(() => null);
 console.log(`[nyebrang] LSP ${lspInfo ? lspInfo.pubkey : 'UNREACHABLE'} payout wallet ${getPayoutAddress()}`);
 
+const ALLOWED_ORIGINS = new Set([
+  'https://bayusd.github.io',
+  'http://127.0.0.1:8787', 'http://127.0.0.1:8890',
+  'http://localhost:8787', 'http://localhost:8890',
+]);
+function corsOrigin(req) {
+  const origin = req.headers.origin;
+  if (!origin) return '*'; // non-browser clients (curl, health checks)
+  return ALLOWED_ORIGINS.has(origin) ? origin : null;
+}
 const json = (res, code, obj) => {
   const body = JSON.stringify(obj);
-  res.writeHead(code, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type, Authorization', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS' });
+  const headers = { 'Content-Type': 'application/json', 'Access-Control-Allow-Headers': 'Content-Type, Authorization', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS', Vary: 'Origin' };
+  if (res._corsOrigin) headers['Access-Control-Allow-Origin'] = res._corsOrigin;
+  res.writeHead(code, headers);
   res.end(body);
 };
-const readBody = (req) => new Promise((resolve) => {
-  let d = ''; req.on('data', (c) => (d += c)); req.on('end', () => { try { resolve(JSON.parse(d || '{}')); } catch { resolve({}); } });
+class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
+const MAX_BODY = 128 * 1024;
+const readBody = (req) => new Promise((resolve, reject) => {
+  let d = ''; let size = 0;
+  req.on('data', (c) => {
+    size += c.length;
+    if (size > MAX_BODY) { reject(new HttpError(413, 'request body too large')); req.destroy(); return; }
+    d += c;
+  });
+  req.on('end', () => {
+    if (!d.trim()) return resolve({});
+    try { resolve(JSON.parse(d)); } catch { reject(new HttpError(400, 'invalid JSON body')); }
+  });
+  req.on('error', () => reject(new HttpError(400, 'could not read request body')));
+  req.on('aborted', () => reject(new HttpError(400, 'request aborted')));
 });
+const reqStr = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+const reqNum = (v, min, max) => {
+  const n = Number(v);
+  return Number.isFinite(n) && n >= min && n <= max ? n : null;
+};
+// Small in-memory rate limiter (demo-grade abuse brake). Behind the tunnel
+// proxy the socket peer is loopback, so key on X-Forwarded-For when present.
+const rlBuckets = new Map();
+function rateLimit(req, bucket, limit, windowMs = 60_000) {
+  const xff = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  const key = bucket + '|' + (xff || req.socket.remoteAddress || 'unknown');
+  const now = Date.now();
+  const hits = (rlBuckets.get(key) || []).filter((ts) => now - ts < windowMs);
+  if (hits.length >= limit) throw new HttpError(429, 'too many requests — please wait a moment');
+  hits.push(now);
+  rlBuckets.set(key, hits);
+  if (rlBuckets.size > 5000) rlBuckets.clear();
+}
+// Serialize async work per key (invoice creation, settlement, demo pay, withdraw).
+const keyedLocks = new Map();
+function withLock(key, fn) {
+  const prev = keyedLocks.get(key) || Promise.resolve();
+  const run = prev.then(fn, fn);
+  keyedLocks.set(key, run.catch(() => {}));
+  return run;
+}
 const authSeller = (req) => {
   const t = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
   return t ? store.sellerByToken(t) : null;
 };
+
+// Track a sent withdrawal to finality. 'pending' after the wait window keeps
+// the reservation (status stays 'sent') and re-checks — never frees balance
+// for a tx that may still commit.
+function trackWithdrawal(wid, hash) {
+  waitCommitted(hash).then((st) => {
+    if (st === 'committed') store.setWithdrawal(wid, 'committed', hash);
+    else if (st === 'rejected') store.setWithdrawal(wid, 'failed', hash);
+    else setTimeout(() => trackWithdrawal(wid, hash), 60_000).unref?.();
+  }).catch((e) => {
+    console.error('[withdraw-track]', e.message);
+    setTimeout(() => trackWithdrawal(wid, hash), 60_000).unref?.();
+  });
+}
+// Reconcile withdrawals orphaned by an API restart mid-flight.
+for (const w of store.openWithdrawals()) trackWithdrawal(w.id, w.tx_hash);
 
 async function createInvoiceForLink(link, amountShannons) {
   const desc = `Nyebrang · ${link.title}`.slice(0, 120);
@@ -75,13 +142,25 @@ async function createInvoiceForLink(link, amountShannons) {
 }
 
 async function ensureInvoice(link, amountShannons = null) {
-  const cur = store.currentInvoice(link.id);
-  if (cur && cur.expires_at > Date.now() + 30_000) {
-    if (!amountShannons || cur.amount_shannons === amountShannons) return cur;
-  }
-  const amt = amountShannons || link.amount_shannons;
-  if (!amt) throw new Error('amount required for open-amount link');
-  return createInvoiceForLink(link, amt);
+  // Serialized per link: concurrent page loads must not mint duplicate
+  // invoices (a payer could pay the orphaned one and never unlock).
+  return withLock('ensure:' + link.id, async () => {
+    const cur = store.currentInvoice(link.id);
+    if (cur && cur.expires_at > Date.now() + 30_000) {
+      if (!amountShannons || cur.amount_shannons === amountShannons) return cur;
+    }
+    const amt = amountShannons || link.amount_shannons;
+    if (!amt) throw new HttpError(400, 'amount required for open-amount link');
+    return createInvoiceForLink(link, amt);
+  });
+}
+
+// Per-buyer invoice: each pay-page session gets its own invoice + claim token,
+// so delivery unlocks only for the session that actually paid.
+async function createBuyerInvoice(link, amountShannons) {
+  const fresh = store.linkById(link.id);
+  if (fresh.stock != null && fresh.sold >= fresh.stock) throw new HttpError(409, 'sold out');
+  return createInvoiceForLink(fresh, amountShannons);
 }
 
 function publicLink(link, rates) {
@@ -92,33 +171,47 @@ function publicLink(link, rates) {
     priceIdr: link.price_usd ? fmtIdr(link.price_usd, rates) : null,
     amountCkb: link.amount_shannons ? shannonsToCkb(link.amount_shannons) : null,
     hasDelivery: link.delivery_type !== 'none', stock: link.stock, sold: link.sold,
+    image: link.image || '',
     seller: seller ? { slug: seller.slug, name: seller.name, bio: seller.bio } : null,
     url: `/pay/${seller?.slug}/${link.slug}`,
   };
 }
 
 async function settleIfPaid(invoice) {
-  const link = store.linkById(invoice.link_id);
-  const st = await lsp.getInvoice(invoice.payment_hash).catch(() => null);
-  if (!st) return invoice.status;
-  const status = st.status;
-  if (status !== invoice.status) store.setInvoiceStatus(invoice.id, status, status === 'Paid' ? Date.now() : null);
-  if (status === 'Paid' && invoice.status !== 'Paid') {
-    const fee = Math.floor(invoice.amount_shannons * FEE_BPS / 10_000);
-    store.recordPayment(link, { ...invoice, status }, fee);
-    console.log(`[nyebrang] settled ${invoice.payment_hash} link=${link.slug} fee=${fee}`);
-  }
-  return status;
+  // Serialized per invoice: poller, status endpoint and seller-confirm can
+  // race; recordPayment is idempotent as a second line of defense.
+  return withLock('settle:' + invoice.id, async () => {
+    const fresh = store.invoiceById(invoice.id) || invoice;
+    const link = store.linkById(fresh.link_id);
+    if (!link) return fresh.status;
+    const st = await lsp.getInvoice(fresh.payment_hash).catch(() => null);
+    if (!st) return fresh.status;
+    const status = st.status;
+    if (status !== fresh.status) store.setInvoiceStatus(fresh.id, status, status === 'Paid' ? Date.now() : null);
+    if (status === 'Paid' && fresh.status !== 'Paid') {
+      const fee = Math.floor(fresh.amount_shannons * FEE_BPS / 10_000);
+      store.recordPayment(link, { ...fresh, status }, fee);
+      console.log(`[nyebrang] settled ${fresh.payment_hash} link=${link.slug} fee=${fee}`);
+    }
+    return status;
+  });
 }
 
-// Background settlement poller
+// Background settlement poller (re-entrancy guarded)
+let pollerBusy = false;
 setInterval(async () => {
+  if (pollerBusy) return;
+  pollerBusy = true;
   try {
     for (const inv of store.openInvoices()) {
-      if (inv.expires_at < Date.now() && inv.status === 'Open') { store.setInvoiceStatus(inv.id, 'Expired'); continue; }
+      // Ask the LSP before expiring locally: a payment that landed just
+      // before expiry must still be credited.
       await settleIfPaid(inv).catch(() => {});
+      const fresh = store.invoiceById(inv.id);
+      if (fresh && fresh.status === 'Open' && fresh.expires_at < Date.now()) store.setInvoiceStatus(inv.id, 'Expired');
     }
   } catch (e) { console.error('[poller]', e.message); }
+  finally { pollerBusy = false; }
 }, 2500);
 
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm', '.png': 'image/png', '.svg': 'image/svg+xml', '.yml': 'text/yaml', '.yaml': 'text/yaml' };
@@ -126,7 +219,12 @@ const { gzipSync } = await import('node:zlib');
 const gzCache = new Map();
 async function serveStatic(req, res, pathname) {
   let p = pathname === '/' ? '/index.html' : pathname;
-  const file = join(ROOT, 'web', p);
+  try { p = decodeURIComponent(p); } catch { /* keep raw path */ }
+  const webRoot = join(ROOT, 'web');
+  const file = join(webRoot, p);
+  if (file !== webRoot && !file.startsWith(webRoot + '/')) {
+    res.writeHead(404); return res.end('not found');
+  }
   try {
     const s = await stat(file);
     if (!s.isFile()) throw 0;
@@ -159,61 +257,99 @@ async function serveStatic(req, res, pathname) {
 }
 
 const server = createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://x');
+  // A client aborting mid-response must never crash the API process.
+  res.on('error', () => {});
+  req.on('error', () => {});
+  res._corsOrigin = corsOrigin(req);
+  let url;
+  try { url = new URL(req.url, 'http://x'); } catch { return json(res, 400, { error: 'bad request' }); }
   const path = url.pathname;
   if (req.method === 'OPTIONS') return json(res, 204, {});
   try {
     if (path === '/ckb-rpc' && req.method === 'POST') {
+      rateLimit(req, 'ckb-rpc', 240);
       const body = await readBody(req);
+      if (!body || typeof body !== 'object' || typeof body.method !== 'string') {
+        return json(res, 400, { error: 'JSON-RPC body with a method is required' });
+      }
       const upstream = process.env.CKB_RPC_URL || 'https://testnet.ckb.dev/rpc';
       const t0 = Date.now();
-      const r = await fetch(upstream, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      let r;
+      try {
+        r = await fetch(upstream, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body), signal: AbortSignal.timeout(15_000),
+        });
+      } catch {
+        return json(res, 502, { error: 'upstream CKB RPC unavailable' });
+      }
       const text = await r.text();
       console.log(`[ckb-rpc] ${body.method} ${r.status} ${Date.now() - t0}ms`);
-      res.writeHead(r.status, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type, Authorization', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS' });
+      const headers = { 'Content-Type': 'application/json', 'Access-Control-Allow-Headers': 'Content-Type, Authorization', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS', Vary: 'Origin' };
+      if (res._corsOrigin) headers['Access-Control-Allow-Origin'] = res._corsOrigin;
+      res.writeHead(r.status, headers);
       return res.end(text);
     }
-    if (!path.startsWith('/api/')) return serveStatic(req, res, path);
+    if (!path.startsWith('/api/')) {
+      return serveStatic(req, res, path).catch(() => {
+        try { if (!res.headersSent) { res.writeHead(500); res.end('error'); } } catch {}
+      });
+    }
     const rates = await getRates();
 
-    if (path === '/api/config') {
+    if (path === '/api/config' && req.method === 'GET') {
       const info = await lsp.nodeInfo().catch(() => lspInfo);
+      const payerUp = await demoPayer.nodeInfo().then(() => true).catch(() => false);
       const peerId = process.env.LSP_PEER_ID || 'QmQgti7Xwy8ckUAirpzLHWw7kRd4HyVysEVcDiLTGy3cXi';
       return json(res, 200, {
         network: 'testnet', lspPubkey: info?.pubkey, lspWsUrl: LSP_WS_URL,
         ckbRpcUrl: process.env.CKB_RPC_PUBLIC_URL || 'https://testnet.ckb.dev/rpc',
         lspPeerId: peerId,
         lspMultiaddr: process.env.LSP_MULTIADDR || `/ip4/127.0.0.1/tcp/8228/ws/p2p/${peerId}`,
-        demoPayer: true, feeBps: FEE_BPS, rates,
+        demoPayer: payerUp, feeBps: FEE_BPS, rates,
       });
     }
-    if (path === '/api/rates') return json(res, 200, rates);
+    if (path === '/api/rates' && req.method === 'GET') return json(res, 200, rates);
 
     if (path === '/api/sellers' && req.method === 'POST') {
-      const { name, bio } = await readBody(req);
-      if (!name) return json(res, 400, { error: 'name required' });
-      return json(res, 201, store.createSeller(name, bio || ''));
+      rateLimit(req, 'sellers', 5);
+      const b = await readBody(req);
+      const name = reqStr(b.name, 60);
+      if (!name) return json(res, 400, { error: 'name required (1-60 chars)' });
+      return json(res, 201, store.createSeller(name, reqStr(b.bio, 300)));
     }
     const storefront = path.match(/^\/api\/store\/([\w-]+)$/);
-    if (storefront) {
+    if (storefront && req.method === 'GET') {
       const seller = store.sellerBySlug(storefront[1]);
       if (!seller) return json(res, 404, { error: 'seller not found' });
       const links = store.linksBySeller(seller.id).map((l) => publicLink(l, rates));
-      return json(res, 200, { seller, links });
+      const { payout_address, ...publicSeller } = seller;
+      return json(res, 200, { seller: publicSeller, links });
     }
 
     if (path === '/api/links' && req.method === 'POST') {
       const seller = authSeller(req); if (!seller) return json(res, 401, { error: 'auth required' });
+      rateLimit(req, 'links', 20);
       const b = await readBody(req);
-      if (!b.title) return json(res, 400, { error: 'title required' });
-      const kind = ['instant', 'confirm', 'tip'].includes(b.kind) ? b.kind : 'instant';
-      const priceUsd = kind === 'tip' ? null : Number(b.priceUsd);
-      if (kind !== 'tip' && !(priceUsd > 0)) return json(res, 400, { error: 'priceUsd required' });
+      const title = reqStr(b.title, 80);
+      if (!title) return json(res, 400, { error: 'title required (1-80 chars)' });
+      if (b.kind != null && !['instant', 'confirm', 'tip'].includes(b.kind)) return json(res, 400, { error: 'kind must be instant, confirm, or tip' });
+      const kind = b.kind || 'instant';
+      const priceUsd = kind === 'tip' ? null : reqNum(b.priceUsd, 0.05, 10_000);
+      if (kind !== 'tip' && priceUsd == null) return json(res, 400, { error: 'priceUsd must be a number between 0.05 and 10000' });
+      let stock = null;
+      if (b.stock != null) {
+        stock = reqNum(b.stock, 1, 100_000);
+        if (stock == null || !Number.isInteger(stock)) return json(res, 400, { error: 'stock must be a positive integer' });
+      }
+      const deliveryPayload = typeof b.delivery?.payload === 'string' ? b.delivery.payload.slice(0, 2000) : '';
+      // Product photo: a same-origin assets/ path or an https URL only.
+      const image = typeof b.image === 'string' && b.image.length <= 300 && (/^assets\/[\w.-]+$/.test(b.image) || /^https:\/\/[^\s"'<>]+$/.test(b.image)) ? b.image : '';
       const amountShannons = priceUsd ? usdToShannons(priceUsd, rates) : null;
       const link = store.createLink(seller.id, {
-        title: b.title, description: b.description || '', kind, priceUsd, amountShannons,
-        rate: rates, deliveryType: b.delivery?.payload ? 'text' : 'none',
-        deliveryPayload: b.delivery?.payload || '', stock: b.stock ?? null,
+        title, description: reqStr(b.description, 300), kind, priceUsd, amountShannons,
+        rate: rates, deliveryType: deliveryPayload ? 'text' : 'none',
+        deliveryPayload, stock, image,
       });
       const invoice = kind === 'tip' ? null : await ensureInvoice(link);
       return json(res, 201, { link: publicLink(link, rates), invoice: invoice && pubInvoice(invoice) });
@@ -224,22 +360,50 @@ const server = createServer(async (req, res) => {
       const link = store.linkById(linkMatch[1]);
       if (!link) return json(res, 404, { error: 'link not found' });
       const action = linkMatch[2];
-      if (!action) {
+      if (!action && req.method === 'GET') {
         const invoice = link.kind === 'tip' ? store.currentInvoice(link.id) : await ensureInvoice(link).catch(() => null);
         return json(res, 200, { link: publicLink(link, rates), invoice: invoice && pubInvoice(invoice) });
       }
       if (action === 'invoice' && req.method === 'POST') {
+        rateLimit(req, 'invoice', 30);
         const b = await readBody(req);
-        const amt = b.amountUsd ? usdToShannons(Number(b.amountUsd), rates) : (b.amountCkb ? Math.round(Number(b.amountCkb) * 1e8) : null);
-        const invoice = await ensureInvoice(link, amt);
-        return json(res, 200, { invoice: pubInvoice(invoice) });
+        let amt;
+        if (link.kind === 'tip') {
+          const usd = b.amountUsd != null ? reqNum(b.amountUsd, 0.05, 10_000) : null;
+          const ckb = b.amountCkb != null ? reqNum(b.amountCkb, 0.1, 1_000_000) : null;
+          if (usd == null && ckb == null) return json(res, 400, { error: 'amountUsd (0.05-10000) or amountCkb (0.1-1000000) required' });
+          amt = usd != null ? usdToShannons(usd, rates) : Math.round(ckb * 1e8);
+        } else {
+          // Fixed-price links: a buyer-chosen amount must never mint a cheap
+          // invoice that unlocks full-price delivery.
+          amt = link.amount_shannons;
+          if (b.amountUsd != null) {
+            const usd = reqNum(b.amountUsd, 0.05, 10_000);
+            if (usd == null || usdToShannons(usd, rates) !== amt) return json(res, 400, { error: 'amount does not match link price' });
+          }
+          if (b.amountCkb != null && Math.round(Number(b.amountCkb) * 1e8) !== amt) {
+            return json(res, 400, { error: 'amount does not match link price' });
+          }
+        }
+        const invoice = await createBuyerInvoice(link, amt);
+        return json(res, 200, { invoice: pubInvoice(invoice, { claim: true }) });
       }
-      if (action === 'status') {
-        const inv = store.currentInvoice(link.id) || latestInvoice(link.id);
+      if (action === 'status' && req.method === 'GET') {
+        const invoiceId = url.searchParams.get('invoice');
+        const claim = url.searchParams.get('claim') || '';
+        let inv = null;
+        if (invoiceId) {
+          inv = store.invoiceById(invoiceId);
+          if (!inv || inv.link_id !== link.id) return json(res, 404, { error: 'invoice not found' });
+        } else {
+          inv = store.currentInvoice(link.id) || latestInvoice(link.id);
+        }
         if (!inv) return json(res, 200, { status: 'NoInvoice' });
         const status = await settleIfPaid(inv);
         const fresh = store.invoiceById(inv.id);
-        const unlocked = status === 'Paid';
+        // Delivery unlocks only for the session holding this invoice's claim
+        // token — a bare status poll after someone else paid reveals nothing.
+        const unlocked = status === 'Paid' && fresh.claim_token && claim === fresh.claim_token;
         return json(res, 200, {
           status, invoice: pubInvoice(fresh),
           delivery: unlocked && link.delivery_type !== 'none' ? link.delivery_payload : null,
@@ -248,42 +412,77 @@ const server = createServer(async (req, res) => {
       }
       if (action === 'confirm' && req.method === 'POST') {
         const seller = authSeller(req); if (!seller || seller.id !== link.seller_id) return json(res, 401, { error: 'seller auth required' });
-        const inv = store.currentInvoice(link.id);
+        const b = await readBody(req).catch(() => ({}));
+        let inv = null;
+        if (b.invoiceId) {
+          inv = store.invoiceById(b.invoiceId);
+          if (!inv || inv.link_id !== link.id) return json(res, 404, { error: 'invoice not found' });
+        } else {
+          inv = store.currentInvoice(link.id);
+        }
         if (!inv || inv.status !== 'Received' || !inv.preimage) return json(res, 409, { error: 'no held payment to confirm' });
-        await lsp.settleInvoice(inv.payment_hash, inv.preimage);
+        try {
+          await lsp.settleInvoice(inv.payment_hash, inv.preimage);
+        } catch (e) {
+          // Double-confirm: the LSP may reject a second settle while the
+          // first is already Paid — treat that as success, not a 500.
+          const st = await lsp.getInvoice(inv.payment_hash).catch(() => null);
+          if (!st || st.status !== 'Paid') throw e;
+        }
         const status = await settleIfPaid(store.invoiceById(inv.id));
         return json(res, 200, { status });
       }
     }
 
     if (path === '/api/demo/pay' && req.method === 'POST') {
-      const { linkId } = await readBody(req);
+      rateLimit(req, 'demo-pay', 20);
+      const { linkId, invoiceId } = await readBody(req);
       const link = store.linkById(linkId); if (!link) return json(res, 404, { error: 'link not found' });
-      const inv = store.currentInvoice(link.id); if (!inv) return json(res, 409, { error: 'no open invoice' });
-      const pay = await demoPayer.sendPaymentInvoice(inv.invoice_address);
-      return json(res, 200, { paymentHash: pay.payment_hash, status: pay.status, demo: true });
+      // Demo payer only pays the seeded demo store's links (judges create
+      // links as the demo seller), capped at the $20 demo ticket size.
+      const seller = store.db.prepare('SELECT slug FROM sellers WHERE id=?').get(link.seller_id);
+      if (!seller || seller.slug !== 'sari-surf-bali') return json(res, 403, { error: 'demo payer only pays demo-store links' });
+      let inv = null;
+      if (invoiceId) {
+        inv = store.invoiceById(invoiceId);
+        if (!inv || inv.link_id !== link.id) return json(res, 404, { error: 'invoice not found' });
+      } else {
+        inv = store.currentInvoice(link.id);
+      }
+      if (!inv) return json(res, 409, { error: 'no open invoice' });
+      if (inv.amount_shannons > usdToShannons(20, rates)) return json(res, 403, { error: 'demo payer cap is $20 per payment' });
+      return await withLock('demopay:' + inv.id, async () => {
+        const fresh = store.invoiceById(inv.id);
+        if (fresh.status === 'Paid' || fresh.status === 'Received') {
+          return json(res, 200, { paymentHash: fresh.payment_hash, status: fresh.status, demo: true, already: true });
+        }
+        if (fresh.status !== 'Open') return json(res, 409, { error: 'invoice is not open' });
+        let pay;
+        try {
+          pay = await demoPayer.sendPaymentInvoice(fresh.invoice_address);
+        } catch (e) {
+          console.error('[demo-pay]', e.message);
+          return json(res, 502, { error: 'demo payer could not route this payment right now — try the browser wallet or retry shortly' });
+        }
+        return json(res, 200, { paymentHash: pay.payment_hash, status: pay.status, demo: true });
+      });
     }
 
     if (path === '/api/demo/login' && req.method === 'POST') {
       // Testnet demo only: returns the seeded demo seller's token so judges
       // can open the dashboard without signup. Production auth = passkey/OTP.
-      const { slug } = await readBody(req);
-      const seller = store.db.prepare('SELECT * FROM sellers WHERE slug=?').get(slug || 'sari-surf-bali');
+      // Slug is fixed: never hand out another seller's token.
+      rateLimit(req, 'demo-login', 30);
+      await readBody(req).catch(() => ({}));
+      const seller = store.db.prepare('SELECT * FROM sellers WHERE slug=?').get('sari-surf-bali');
       if (!seller) return json(res, 404, { error: 'demo seller not seeded' });
       return json(res, 200, { id: seller.id, slug: seller.slug, name: seller.name, token: seller.token, demo: true });
     }
+    // NOTE: /api/demo/rebalance was removed — it let anyone keysend arbitrary
+    // LSP liquidity to the demo payer. Rebalancing runs locally via
+    // deploy/free/rebalance.mjs (direct RPC), never over the public API.
 
-    if (path === '/api/demo/rebalance' && req.method === 'POST') {
-      // Demo housekeeping: LSP keysends testnet CKB back to the demo payer so
-      // judges can repeat payments. Real channel payment, labeled demo-only.
-      const { amountCkb } = await readBody(req);
-      const amt = Math.round(Number(amountCkb || 1000) * 1e8);
-      const demoInfo = await demoPayer.nodeInfo();
-      const pay = await lsp.call('send_payment', { target_pubkey: demoInfo.pubkey, amount: '0x' + amt.toString(16), keysend: true });
-      return json(res, 200, { paymentHash: pay.payment_hash, status: pay.status, demo: true });
-    }
-
-    if (path === '/api/dashboard') {
+    if (path === '/api/dashboard' && req.method === 'GET') {
       const seller = authSeller(req); if (!seller) return json(res, 401, { error: 'auth required' });
       const bal = store.sellerBalance(seller.id);
       return json(res, 200, {
@@ -291,7 +490,12 @@ const server = createServer(async (req, res) => {
         balance: { availableCkb: shannonsToCkb(bal.availableShannons), earnedCkb: shannonsToCkb(bal.earnedShannons), withdrawnCkb: shannonsToCkb(bal.withdrawnShannons) },
         links: store.linksBySeller(seller.id).map((l) => {
           const inv = store.currentInvoice(l.id);
-          return { ...publicLink(l, rates), invoiceStatus: inv ? inv.status : null, invoiceAmountCkb: inv ? shannonsToCkb(inv.amount_shannons) : null };
+          return {
+            ...publicLink(l, rates),
+            invoiceStatus: inv ? inv.status : null,
+            invoiceAmountCkb: inv ? shannonsToCkb(inv.amount_shannons) : null,
+            heldInvoices: store.heldInvoices(l.id).map((h) => ({ id: h.id, amountCkb: shannonsToCkb(h.amount_shannons), createdAt: h.created_at })),
+          };
         }),
         payments: store.paymentsBySeller(seller.id).map((p) => ({
           id: p.id, linkTitle: p.link_title, amountCkb: shannonsToCkb(p.amount_shannons),
@@ -306,24 +510,34 @@ const server = createServer(async (req, res) => {
 
     if (path === '/api/withdraw' && req.method === 'POST') {
       const seller = authSeller(req); if (!seller) return json(res, 401, { error: 'auth required' });
+      rateLimit(req, 'withdraw', 5);
       const { address, amountCkb } = await readBody(req);
-      const amt = Math.round(Number(amountCkb) * 1e8);
-      if (!address || !(amt >= 61 * 1e8)) return json(res, 400, { error: 'address + amountCkb >= 61 required (CKB cell minimum)' });
-      const bal = store.sellerBalance(seller.id);
-      if (amt > bal.availableShannons) return json(res, 409, { error: 'insufficient balance' });
-      const wid = store.createWithdrawal(seller.id, address, amt);
-      try {
-        const hash = await sendCkb(address, amt);
-        store.setWithdrawal(wid, 'sent', hash);
-        waitCommitted(hash).then((ok) => store.setWithdrawal(wid, ok ? 'committed' : 'failed', hash));
-        return json(res, 200, { withdrawalId: wid, txHash: hash, status: 'sent' });
-      } catch (e) {
-        store.setWithdrawal(wid, 'failed');
-        return json(res, 500, { error: String(e.message || e).slice(0, 300) });
+      const amtCkb = reqNum(amountCkb, 61, 2000);
+      if (typeof address !== 'string' || !/^ckt1[0-9a-z]{30,}$/i.test(address.trim())) {
+        return json(res, 400, { error: 'a valid CKB testnet address (ckt1…) is required' });
       }
+      if (amtCkb == null) return json(res, 400, { error: 'amountCkb must be between 61 and 2000 (CKB cell minimum / demo cap)' });
+      const amt = Math.round(amtCkb * 1e8);
+      // Serialized per seller + balance reserves pending/sent withdrawals, so
+      // concurrent or repeated requests cannot spend the same credit twice.
+      return await withLock('withdraw:' + seller.id, async () => {
+        const bal = store.sellerBalance(seller.id);
+        if (amt > bal.availableShannons) return json(res, 409, { error: 'insufficient balance' });
+        const wid = store.createWithdrawal(seller.id, address.trim(), amt);
+        try {
+          const hash = await sendCkb(address.trim(), amt);
+          store.setWithdrawal(wid, 'sent', hash);
+          trackWithdrawal(wid, hash);
+          return json(res, 200, { withdrawalId: wid, txHash: hash, status: 'sent' });
+        } catch (e) {
+          store.setWithdrawal(wid, 'failed');
+          console.error('[withdraw]', e.message);
+          return json(res, 502, { error: 'withdrawal could not be sent — please retry' });
+        }
+      });
     }
 
-    if (path === '/api/lsp/status') {
+    if (path === '/api/lsp/status' && req.method === 'GET') {
       const [info, chs, peers] = await Promise.all([
         lsp.nodeInfo().catch(() => null), lsp.listChannels().catch(() => ({ channels: [] })), lsp.listPeers().catch(() => ({ peers: [] })),
       ]);
@@ -338,22 +552,33 @@ const server = createServer(async (req, res) => {
       });
     }
 
+    // Known API paths with the wrong method get a clean 405, not a 404.
+    const knownApi = path === '/api/config' || path === '/api/rates' || path === '/api/dashboard'
+      || path === '/api/lsp/status' || /^\/api\/(store|links)\//.test(path) || path === '/api/links';
+    if (knownApi) return json(res, 405, { error: 'method not allowed' });
     return json(res, 404, { error: 'not found' });
   } catch (e) {
+    if (e instanceof HttpError) return json(res, e.status, { error: e.message });
     console.error('[api]', path, e.message);
-    return json(res, 500, { error: String(e.message || e).slice(0, 300) });
+    return json(res, 500, { error: 'internal error — please retry' });
   }
 });
 
-function pubInvoice(inv) {
-  return {
+function pubInvoice(inv, { claim = false } = {}) {
+  const out = {
     id: inv.id, paymentHash: inv.payment_hash, invoiceAddress: inv.invoice_address,
     amountCkb: shannonsToCkb(inv.amount_shannons), status: inv.status,
-    expiresAt: inv.expires_at, paidAt: inv.paid_at,
+    expiresAt: inv.expires_at, paidAt: inv.paid_at, createdAt: inv.created_at,
   };
+  if (claim) out.claimToken = inv.claim_token;
+  return out;
 }
 function latestInvoice(linkId) {
   return store.db.prepare('SELECT * FROM invoices WHERE link_id=? ORDER BY created_at DESC LIMIT 1').get(linkId);
 }
 
-server.listen(PORT, () => console.log(`[nyebrang] http://127.0.0.1:${PORT}`));
+// Last-resort guards: a stray rejection must log, not kill the demo mid-judging.
+process.on('unhandledRejection', (e) => console.error('[unhandledRejection]', e?.message || e));
+process.on('uncaughtException', (e) => console.error('[uncaughtException]', e?.message || e));
+
+server.listen(PORT, '127.0.0.1', () => console.log(`[nyebrang] http://127.0.0.1:${PORT}`));
