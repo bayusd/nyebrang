@@ -32,7 +32,7 @@ node "$FREE/rebalance.mjs" >> "$FREE/start-free.log" 2>&1 || log "WARN: rebalanc
 start_api() {
   cd "$FH/nyebrang/server"
   [ -f "$FREE/api.env" ] && set -a && . "$FREE/api.env" && set +a
-  nohup node src/server.mjs >> server-public.log 2>&1 &
+  nohup node src/server.mjs >> server-public.log 2>&1 9>&- &
   echo $! > server.pid
   log "API started pid $! LSP_MULTIADDR=${LSP_MULTIADDR:-default}"
 }
@@ -44,7 +44,7 @@ api_up && log "API up on 8787" || log "WARN: API not answering"
 # 3) Upgrade-routing proxy on 8890
 proxy_up() { curl -s -m 5 http://127.0.0.1:8890/api/rates >/dev/null 2>&1; }
 if ! proxy_up; then
-  (cd "$FREE" && nohup node proxy.mjs >> proxy.log 2>&1 & echo $! > proxy.pid)
+  (cd "$FREE" && nohup node proxy.mjs >> proxy.log 2>&1 9>&- & echo $! > proxy.pid)
   sleep 2
 fi
 proxy_up && log "proxy up on 8890" || log "WARN: proxy not answering"
