@@ -83,29 +83,20 @@ start_tunnel() {
   done
   return 1
 }
-tunnel_alive || start_tunnel
-WEB_URL=$(tunnel_url); HOST=${WEB_URL#https://}
-
-# 5) Point API at public LSP multiaddr
+# 4b) Tunnel manager owns tunnel minting/flipping (dual-tunnel, 45s flips).
+# Start it if missing, then wait for it to publish a host.
+if [ ! -f "$FREE/tunnel-manager.pid" ] || ! kill -0 "$(cat "$FREE/tunnel-manager.pid" 2>/dev/null)" 2>/dev/null; then
+  (nohup bash "$FREE/tunnel-manager.sh" >/dev/null 2>&1 &)
+  log "tunnel-manager started"
+fi
+for i in $(seq 1 30); do
+  WEB_URL=$(sed -n 's/^web: //p' "$FH/PUBLIC-URL.txt" 2>/dev/null)
+  [ -n "$WEB_URL" ] && [ "$(curl -s -m 8 -o /dev/null -w '%{http_code}' "$WEB_URL/api/rates" 2>/dev/null)" = "200" ] && break
+  sleep 3
+done
+WEB_URL=$(sed -n 's/^web: //p' "$FH/PUBLIC-URL.txt" 2>/dev/null); HOST=${WEB_URL#https://}
 WANT_MA="/dns4/$HOST/tcp/443/wss/p2p/$PEER_ID"
-CUR_MA=$(curl -s -m 5 http://127.0.0.1:8787/api/config 2>/dev/null | sed -n 's/.*"lspMultiaddr":"\([^"]*\)".*/\1/p')
-if [ -n "$HOST" ] && [ "$CUR_MA" != "$WANT_MA" ]; then
-  printf 'LSP_MULTIADDR=%s\nLSP_WS_URL=wss://%s\n' "$WANT_MA" "$HOST" > "$FREE/api.env"
-  fuser -k 8787/tcp >/dev/null 2>&1; sleep 2; start_api
-  for i in $(seq 1 20); do api_up && break; sleep 2; done
-  log "API restarted with $WANT_MA"
-fi
-
-# 5b) Push the API pointer immediately (before verify) — tunnel lifetimes are
-# short; every second of pointer latency eats the usable window.
-if [ ! -e /tmp/ghpages/.git ]; then
-  (cd "$FH/nyebrang" && git worktree prune && git fetch -q origin gh-pages && git worktree add -q /tmp/ghpages gh-pages) >>"$FREE/start-free.log" 2>&1 || true
-fi
-if [ -e /tmp/ghpages/.git ] && [ -n "$HOST" ]; then
-  printf '{"api":"%s","updated":"%s"}\n' "$WEB_URL" "$(date -u +%FT%TZ)" > /tmp/ghpages/api-base.json
-  (cd /tmp/ghpages && git add api-base.json && git commit -q -m "api pointer: $WEB_URL" && git push -q origin gh-pages) >>"$FREE/start-free.log" 2>&1 \
-    && log "pages api-base.json -> $WEB_URL" || log "pages pointer push failed (non-fatal)"
-fi
+log "tunnel-manager host: $WEB_URL"
 
 # 6) Verify public surface (web 200 via tunnel; WS 101 via local proxy — VM-side
 # tunnel WS checks are invalid behind the egress MITM, see tunnel_alive note)
