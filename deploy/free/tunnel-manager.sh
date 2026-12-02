@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
-# Tunnel manager: keeps a FRESH localhost.run tunnel pointed at the proxy.
-# Free tunnels live ~60-120s; pointer propagation eats most of that. So:
-# mint a standby tunnel when the current one is 45s old, flip the pointer to
-# it (API multiaddr follows), retire the old one after a grace period.
-# The frontend therefore almost always points at a tunnel with >=40s of life.
+# Tunnel manager v2 (3 Dec 2026, Boss chose free hosting + asked for
+# no-error hardening): HEALTH-GATED flips instead of timer flips.
+# v1 minted+flipped every 70s; every flip restarted the API and churned the
+# pointer, so judges kept hitting flip windows and the free-tier burst stayed
+# exhausted. v2 keeps a tunnel while its SSH process lives AND an external
+# HTTP probe through it passes; it mints a standby on probe failure (or at
+# age 480s), verifies the standby serves HTTP 200 BEFORE flipping, publishes
+# a pointer LIST [current, previous] (previous kept alive 180s), and purges
+# the jsDelivr mirror so all pointer sources converge fast.
 set -u
 FH="$HOME/workspace/fiber-hackathon"
 FREE="$FH/nyebrang/deploy/free"
@@ -14,8 +18,8 @@ exec 9>"$FREE/tunnel-manager.lock"
 flock -n 9 || { log "another tunnel-manager holds the lock; exiting"; exit 0; }
 echo $$ > "$FREE/tunnel-manager.pid"
 
-CUR_HOST=""; CUR_PID=""; CUR_BORN=0
-OLD_PID=""
+CUR_HOST=""; CUR_PID=""; CUR_BORN=0; PREV_HOST=""; PREV_PID=""
+LAST_PROBE=0; PROBE_FAILS=0
 
 mint() { # echoes "host pid" (host empty on failure)
   local logf="$FREE/tunnel-mint.log"
@@ -40,8 +44,21 @@ mint() { # echoes "host pid" (host empty on failure)
   echo " 0"
 }
 
-flip() { # $1=host
-  local host="$1"
+probe() { # $1=host -> 0 if HTTP 200 on /api/rates through the tunnel
+  [ -n "$1" ] || return 1
+  local code
+  code=$(curl -s -m 6 -o /dev/null -w '%{http_code}' "https://$1/api/rates" 2>/dev/null)
+  [ "$code" = "200" ]
+}
+
+verify() { # $1=host -> 0 if tunnel serves within ~20s
+  local i
+  for i in 1 2 3 4; do probe "$1" && return 0; sleep 4; done
+  return 1
+}
+
+flip() { # $1=new host, $2=prev host (may be empty)
+  local host="$1" prev="${2:-}"
   printf 'LSP_MULTIADDR=/dns4/%s/tcp/443/wss/p2p/%s\nLSP_WS_URL=wss://%s\n' "$host" "$PEER_ID" "$host" > "$FREE/api.env"
   fuser -k 8787/tcp >/dev/null 2>&1
   for i in $(seq 1 15); do curl -s -m 2 http://127.0.0.1:8787/api/config >/dev/null 2>&1 || break; sleep 1; done
@@ -62,35 +79,57 @@ flip() { # $1=host
     (cd "$FH/nyebrang" && git worktree prune && git fetch -q origin gh-pages && git worktree add -q /tmp/ghpages gh-pages) >>"$FREE/tunnel-manager.log" 2>&1 || true
   fi
   if [ -e /tmp/ghpages/.git ]; then
-    printf '{"api":"https://%s","updated":"%s"}\n' "$host" "$(date -u +%FT%TZ)" > /tmp/ghpages/api-base.json
+    if [ -n "$prev" ] && [ "$prev" != "$host" ]; then
+      printf '{"api":"https://%s","apis":["https://%s","https://%s"],"updated":"%s"}\n' "$host" "$host" "$prev" "$(date -u +%FT%TZ)" > /tmp/ghpages/api-base.json
+    else
+      printf '{"api":"https://%s","apis":["https://%s"],"updated":"%s"}\n' "$host" "$host" "$(date -u +%FT%TZ)" > /tmp/ghpages/api-base.json
+    fi
     (cd /tmp/ghpages && git add api-base.json && git commit -q -m "api pointer: $host" && git push -q origin gh-pages) >>"$FREE/tunnel-manager.log" 2>&1 \
-      && log "pointer -> $host" || log "pointer push failed"
+      && log "pointer -> $host (prev: ${prev:-none})" || log "pointer push failed"
+    curl -s -m 10 "https://purge.jsdelivr.net/gh/bayusd/nyebrang@gh-pages/api-base.json" >/dev/null 2>&1 || true
   fi
 }
 
-log "tunnel-manager started"
+promote() { # $1=host $2=pid — flip to a verified standby, retire current after grace
+  local nhost="$1" npid="$2"
+  flip "$nhost" "$CUR_HOST"
+  if [ -n "$PREV_PID" ]; then kill "$PREV_PID" 2>/dev/null; fi
+  PREV_HOST="$CUR_HOST"; PREV_PID="$CUR_PID"
+  CUR_HOST="$nhost"; CUR_PID="$npid"; CUR_BORN=$(date +%s); PROBE_FAILS=0; LAST_PROBE=0
+  if [ -n "$PREV_PID" ]; then (sleep 180; kill "$PREV_PID" 2>/dev/null) & fi
+  log "promoted $CUR_HOST (prev kept 180s: ${PREV_HOST:-none})"
+}
+
+log "tunnel-manager v2 started (health-gated)"
 FAILS=0
 while true; do
   now=$(date +%s)
   alive=0; [ -n "$CUR_PID" ] && kill -0 "$CUR_PID" 2>/dev/null && alive=1
   age=$((now - CUR_BORN))
-  # Standby threshold 70s (was 45s): minting too eagerly burns the free-tier
-  # burst and keeps it exhausted. On mint failure, back off so the burst can
-  # replenish instead of hammering every 5s.
-  if [ "$alive" = "0" ] || [ "$age" -ge 70 ]; then
+  need=0; why=""
+  if [ "$alive" = "0" ]; then need=1; why="ssh-dead"
+  elif [ $((now - LAST_PROBE)) -ge 10 ]; then
+    LAST_PROBE=$now
+    if probe "$CUR_HOST"; then
+      PROBE_FAILS=0
+      if [ "$age" -ge 480 ]; then need=1; why="age-480-prewarm"; fi
+    else
+      PROBE_FAILS=$((PROBE_FAILS+1))
+      log "probe fail $PROBE_FAILS for $CUR_HOST (age ${age}s)"
+      need=1; why="probe-fail"
+    fi
+  fi
+  if [ "$need" = "1" ]; then
     read -r NHOST NPID <<< "$(mint)"
-    if [ -n "$NHOST" ] && [ "$NHOST" != "0" ]; then
+    if [ -n "$NHOST" ] && [ "$NHOST" != "0" ] && verify "$NHOST"; then
       FAILS=0
-      log "minted $NHOST (pid $NPID, prev age ${age}s alive=$alive)"
-      flip "$NHOST"
-      [ -n "$CUR_PID" ] && [ "$CUR_PID" != "$NPID" ] && OLD_PID="$CUR_PID"
-      CUR_HOST="$NHOST"; CUR_PID="$NPID"; CUR_BORN=$(date +%s)
-      if [ -n "$OLD_PID" ]; then (sleep 20; kill "$OLD_PID" 2>/dev/null) & OLD_PID=""; fi
+      log "standby verified $NHOST (reason: $why, prev age ${age}s alive=$alive)"
+      promote "$NHOST" "$NPID"
     else
       FAILS=$((FAILS+1))
       BACKOFF=$((15 * FAILS)); [ "$BACKOFF" -gt 90 ] && BACKOFF=90
-      log "mint failed (fails=$FAILS, backoff ${BACKOFF}s)"
-      [ -n "$NPID" ] && kill "$NPID" 2>/dev/null
+      log "standby mint/verify failed (reason: $why, fails=$FAILS, backoff ${BACKOFF}s)"
+      [ -n "$NPID" ] && [ "$NPID" != "0" ] && kill "$NPID" 2>/dev/null
       sleep "$BACKOFF"
     fi
   fi

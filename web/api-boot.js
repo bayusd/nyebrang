@@ -1,24 +1,43 @@
 // Resolve the API base, then boot the app.
 // Same-origin hosting (VPS / local): /api/config answers -> base ''.
-// Split hosting (GitHub Pages frontend + tunnel API): api-base.json points at the live API.
-// Free tunnels rotate every ~1-2 min, so a pointer can go stale between page
-// load and first fetch: probe the resolved base and re-resolve on failure
-// instead of booting into a dead tunnel ("Failed to fetch").
+// Split hosting (GitHub Pages frontend + tunnel API): api-base.json points at
+// the live API. The pointer is mirrored on three sources (raw GitHub, the
+// Pages site itself, jsDelivr) and carries a LIST of candidate bases
+// [current, previous] so a tunnel rotation never strands the page: boot and
+// re-resolution probe candidates in order until one answers.
 (async () => {
-  const POINTER = 'https://raw.githubusercontent.com/bayusd/nyebrang/gh-pages/api-base.json';
+  const POINTERS = [
+    'https://raw.githubusercontent.com/bayusd/nyebrang/gh-pages/api-base.json',
+    'https://bayusd.github.io/nyebrang/api-base.json',
+    'https://cdn.jsdelivr.net/gh/bayusd/nyebrang@gh-pages/api-base.json',
+  ];
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  async function resolvePointer() {
+  async function fetchPointer(url) {
     try {
       // Hard timeout: a hung pointer fetch must never wedge re-resolution
       // (it once froze the payer status poll for 11 minutes).
       const ctl = new AbortController();
       const t = setTimeout(() => ctl.abort(), 4000);
-      const p = await (await fetch(POINTER + '?t=' + Date.now(), { signal: ctl.signal })).json();
+      const p = await (await fetch(url + '?t=' + Date.now(), { signal: ctl.signal })).json();
       clearTimeout(t);
-      if (p?.api) return p.api.replace(/\/$/, '');
+      const list = [];
+      if (Array.isArray(p?.apis)) for (const a of p.apis) if (a) list.push(String(a).replace(/\/$/, ''));
+      if (p?.api && !list.includes(String(p.api).replace(/\/$/, ''))) list.unshift(String(p.api).replace(/\/$/, ''));
+      return list;
     } catch {}
-    return '';
+    return [];
+  }
+
+  async function collectCandidates() {
+    const seen = new Set(); const out = [];
+    for (const u of POINTERS) {
+      for (const c of await fetchPointer(u)) {
+        if (!seen.has(c)) { seen.add(c); out.push(c); }
+      }
+      if (out.length) break; // first source that answers wins; others are fallback
+    }
+    return out;
   }
 
   async function probe(base) {
@@ -44,28 +63,40 @@
     sameOrigin = true;
   } catch {}
 
+  let candidates = [];
   if (!sameOrigin) {
     for (let attempt = 0; attempt < 5; attempt++) {
-      base = await resolvePointer();
-      if (base && (await probe(base))) break;
+      candidates = await collectCandidates();
+      let found = '';
+      for (const c of candidates) { if (await probe(c)) { found = c; break; } }
+      if (found) { base = found; break; }
       if (attempt < 4) await sleep(3000);
     }
+    if (!base && candidates.length) base = candidates[0];
   }
 
   window.NYEBRANG_API = base;
-  // Let the app re-resolve if the tunnel rotates mid-session.
+  window.NYEBRANG_APIS = candidates;
+  // Let the app re-resolve if the tunnel rotates mid-session: re-collect
+  // candidates from all pointer mirrors and return the first that probes OK,
+  // preferring a different base than the one that just failed.
   window.NYEBRANG_RERESOLVE = async () => {
     if (sameOrigin) return '';
     for (let attempt = 0; attempt < 3; attempt++) {
-      const next = await resolvePointer();
-      if (next && (await probe(next))) {
-        window.NYEBRANG_API = next;
-        return next;
+      const fresh = await collectCandidates();
+      const pool = [...fresh, ...(window.NYEBRANG_APIS || [])].filter((v, i, a) => a.indexOf(v) === i);
+      const ordered = [...pool.filter((c) => c !== window.NYEBRANG_API), ...pool.filter((c) => c === window.NYEBRANG_API)];
+      for (const c of ordered) {
+        if (await probe(c)) {
+          window.NYEBRANG_API = c;
+          window.NYEBRANG_APIS = pool;
+          return c;
+        }
       }
       if (attempt < 2) await sleep(2000);
     }
     return window.NYEBRANG_API;
   };
 
-  await import('./app.js?v=20261202t');
+  await import('./app.js?v=20261202u');
 })();
