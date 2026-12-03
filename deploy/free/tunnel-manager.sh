@@ -61,7 +61,12 @@ mint() { # echoes "host pid" (host empty on failure)
 }
 
 local_leg() { # 0 if the tunnel's local end (proxy 8890) serves /api/rates
-  [ "$(curl -s -m 8 -o /dev/null -w '%{http_code}' http://127.0.0.1:8890/api/rates 2>/dev/null)" = "200" ]
+  local i
+  for i in 1 2; do
+    [ "$(curl -s -m 8 -o /dev/null -w '%{http_code}' http://127.0.0.1:8890/api/rates 2>/dev/null)" = "200" ] && return 0
+    sleep 2
+  done
+  return 1
 }
 
 probe() { # $1=host [$2=ssh pid] -> 0 if the tunnel serves.
@@ -114,7 +119,7 @@ flip() { # $1=new host, $2=prev host (may be empty)
     else
       printf '{"api":"https://%s","apis":["https://%s"],"updated":"%s"}\n' "$host" "$host" "$(date -u +%FT%TZ)" > /tmp/ghpages/api-base.json
     fi
-    (cd /tmp/ghpages && git add api-base.json && git commit -q -m "api pointer: $host" && timeout 40 git push -q origin gh-pages) 9>&- >>"$FREE/tunnel-manager.log" 2>&1 \
+    (cd /tmp/ghpages && git add api-base.json && git commit -q -m "api pointer: $host" && { timeout 90 git push -q origin gh-pages || { git fetch -q origin gh-pages && git rebase -q origin/gh-pages && timeout 90 git push -q origin gh-pages; }; }) 9>&- >>"$FREE/tunnel-manager.log" 2>&1 \
       && log "pointer -> $host (prev: ${prev:-none})" || log "pointer push failed"
     curl -s -m 10 "https://purge.jsdelivr.net/gh/bayusd/nyebrang@gh-pages/api-base.json" >/dev/null 2>&1 || true
   fi
@@ -146,7 +151,11 @@ while true; do
     else
       PROBE_FAILS=$((PROBE_FAILS+1))
       log "probe fail $PROBE_FAILS for $CUR_HOST (age ${age}s)"
-      need=1; why="probe-fail"
+      # A standby mint for the same stable domain can kick the live session,
+      # so a single transient probe blip must not trigger one (3 Dec 00:41
+      # UTC: one blip -> standby mint -> churn). Require 3 consecutive
+      # fails (~30s sustained) before minting.
+      if [ "$PROBE_FAILS" -ge 3 ]; then need=1; why="probe-fail"; fi
     fi
   fi
   if [ "$need" = "1" ]; then
@@ -160,7 +169,7 @@ while true; do
         # SSH process without a flip (no API restart, no pointer churn).
         log "same stable domain $NHOST re-minted; adopting pid $NPID without flip"
         [ "$alive" = "1" ] && kill "$CUR_PID" 2>/dev/null
-        CUR_PID=$NPID; CUR_SINCE=$(date +%s); FAILS=0; PROBE_FAILS=0
+        CUR_PID=$NPID; CUR_BORN=$(date +%s); FAILS=0; PROBE_FAILS=0
       elif [ "$why" = "probe-fail" ] && [ "$alive" = "1" ] && probe "$CUR_HOST" "$CUR_PID"; then
         log "current $CUR_HOST recovered on re-probe; standby $NHOST discarded"
         kill "$NPID" 2>/dev/null; PROBE_FAILS=0
