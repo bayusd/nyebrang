@@ -24,7 +24,10 @@ LAST_PROBE=0; PROBE_FAILS=0
 mint() { # echoes "host pid" (host empty on failure)
   local logf="$FREE/tunnel-mint.log"
   local attempt host pid
-  for attempt in 1 2 3; do
+  # 12 attempts: egress proxy drops ~5/6 of port-22 CONNECTs in bad windows
+  # (measured 3 Dec 00:23 UTC: banner exchange empty/garbage), so mint must
+  # sample many connections to catch a good one. Failed attempts die fast.
+  for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
     : > "$logf"
     # Account mode (Boss registered at admin.localhost.run + added our key):
     # connect with the registered key and NO nokey user -> the free domain
@@ -34,7 +37,7 @@ mint() { # echoes "host pid" (host empty on failure)
       target="localhost.run"; keyopt=(-i "$HOME/.ssh/localhostrun_ed25519" -o IdentitiesOnly=yes)
     fi
     ssh -n -o ProxyCommand="python3 $HOME/workspace/vnc/proxy-command.py %h %p" \
-      -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=12 \
       -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes \
       "${keyopt[@]}" -R 80:localhost:8890 "$target" -- --output json >> "$logf" 2>&1 9>&- &
     pid=$!
@@ -45,22 +48,42 @@ mint() { # echoes "host pid" (host empty on failure)
       kill -0 "$pid" 2>/dev/null || break
       sleep 1
     done
-    [ -n "$host" ] && { echo "$host $pid"; return 0; }
+    # Burst-killed sessions die seconds after registering: require the
+    # session to survive a short settle window before adopting it.
+    if [ -n "$host" ]; then
+      sleep 4
+      kill -0 "$pid" 2>/dev/null && { echo "$host $pid"; return 0; }
+      log "mint attempt $attempt: $host registered then died (burst-kill?)"
+    fi
     kill "$pid" 2>/dev/null; sleep 3
   done
   echo " 0"
 }
 
-probe() { # $1=host -> 0 if HTTP 200 on /api/rates through the tunnel
+local_leg() { # 0 if the tunnel's local end (proxy 8890) serves /api/rates
+  [ "$(curl -s -m 8 -o /dev/null -w '%{http_code}' http://127.0.0.1:8890/api/rates 2>/dev/null)" = "200" ]
+}
+
+probe() { # $1=host [$2=ssh pid] -> 0 if the tunnel serves.
+  # VM-side public curl is NOT trustworthy: the egress proxy returns 000 to
+  # *.app.lhr.life while external clients get 200 (proven 3 Dec 00:28 UTC —
+  # external fetch returned live /api/rates JSON while VM curl said 000).
+  # Gating on it made the manager kill healthy tunnels and churn mints.
+  # Proof accepted: public 200, OR registered SSH session still alive +
+  # local leg healthy (registration was already confirmed by mint()).
   [ -n "$1" ] || return 1
   local code
   code=$(curl -s -m 10 -o /dev/null -w '%{http_code}' "https://$1/api/rates" 2>/dev/null)
-  [ "$code" = "200" ]
+  [ "$code" = "200" ] && return 0
+  if [ -n "${2:-}" ] && [ "$2" != "0" ] && kill -0 "$2" 2>/dev/null && local_leg; then
+    return 0
+  fi
+  return 1
 }
 
-verify() { # $1=host -> 0 if tunnel serves within ~20s
+verify() { # $1=host $2=pid -> 0 if tunnel serves within ~20s
   local i
-  for i in 1 2 3 4; do probe "$1" && return 0; sleep 4; done
+  for i in 1 2 3 4; do probe "$1" "${2:-}" && return 0; sleep 4; done
   return 1
 }
 
@@ -117,7 +140,7 @@ while true; do
   if [ "$alive" = "0" ]; then need=1; why="ssh-dead"
   elif [ $((now - LAST_PROBE)) -ge 10 ]; then
     LAST_PROBE=$now
-    if probe "$CUR_HOST"; then
+    if probe "$CUR_HOST" "$CUR_PID"; then
       PROBE_FAILS=0
       if [ "$age" -ge 480 ]; then need=1; why="age-480-prewarm"; fi
     else
@@ -128,7 +151,7 @@ while true; do
   fi
   if [ "$need" = "1" ]; then
     read -r NHOST NPID <<< "$(mint)"
-    if [ -n "$NHOST" ] && [ "$NHOST" != "0" ] && verify "$NHOST"; then
+    if [ -n "$NHOST" ] && [ "$NHOST" != "0" ] && verify "$NHOST" "$NPID"; then
       # A merely throttled tunnel can fail one probe yet recover; flipping
       # away from it burns burst. On a first probe failure with SSH alive,
       # re-probe current once: flip only if it still fails.
@@ -138,7 +161,7 @@ while true; do
         log "same stable domain $NHOST re-minted; adopting pid $NPID without flip"
         [ "$alive" = "1" ] && kill "$CUR_PID" 2>/dev/null
         CUR_PID=$NPID; CUR_SINCE=$(date +%s); FAILS=0; PROBE_FAILS=0
-      elif [ "$why" = "probe-fail" ] && [ "$alive" = "1" ] && probe "$CUR_HOST"; then
+      elif [ "$why" = "probe-fail" ] && [ "$alive" = "1" ] && probe "$CUR_HOST" "$CUR_PID"; then
         log "current $CUR_HOST recovered on re-probe; standby $NHOST discarded"
         kill "$NPID" 2>/dev/null; PROBE_FAILS=0
       else

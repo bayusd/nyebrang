@@ -11,17 +11,26 @@ export NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost
 log() { echo "[$(date '+%F %T %Z')] $*" >> "$FREE/watchdog.log"; }
 
 WEB_URL=$(sed -n 's/^web: //p' "$FH/PUBLIC-URL.txt" 2>/dev/null)
-ok=1
 # WS truth from this VM is unmeasurable (egress MITM stalls upgrades; external
-# clients get 101 — proven from Simular Box). Liveness = public web 200 +
-# local proxy WS 101.
-[ -n "$WEB_URL" ] && [ "$(curl -s -m 12 -o /dev/null -w '%{http_code}' "$WEB_URL/api/rates" 2>/dev/null)" = "200" ] || ok=0
-[ "$(curl -s -m 12 -o /dev/null -w '%{http_code}' -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' -H 'Sec-WebSocket-Version: 13' http://127.0.0.1:8890/ 2>/dev/null)" = "101" ] || ok=0
+# clients get 101 — proven from Simular Box). VM-side public web probe is
+# ALSO unreliable: egress returns 000 to *.app.lhr.life while external
+# clients get 200 (proven 3 Dec 00:28 UTC). Liveness = local proxy WS 101 +
+# (public web 200 OR a live registered SSH tunnel session). Restarting on a
+# blind VM probe churns mints and drains localhost.run burst.
+PUBLIC_OK=0
+[ -n "$WEB_URL" ] && [ "$(curl -s -m 12 -o /dev/null -w '%{http_code}' "$WEB_URL/api/rates" 2>/dev/null)" = "200" ] && PUBLIC_OK=1
+LOCAL_WS_OK=0
+[ "$(curl -s -m 12 -o /dev/null -w '%{http_code}' -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' -H 'Sec-WebSocket-Version: 13' http://127.0.0.1:8890/ 2>/dev/null)" = "101" ] && LOCAL_WS_OK=1
+SSH_OK=0
+pgrep -f "ssh -n -o ProxyCommand" >/dev/null 2>&1 && SSH_OK=1
+ok=0
+[ "$LOCAL_WS_OK" = "1" ] && { [ "$PUBLIC_OK" = "1" ] || [ "$SSH_OK" = "1" ]; } && ok=1
 
 if [ "$ok" = "1" ]; then
   # Keep demo-payer peer link + liquidity healthy even when the tunnel is fine.
   node "$FREE/rebalance.mjs" >> "$FREE/watchdog.log" 2>&1 || log "WARN: rebalance failed"
-  log "healthy $WEB_URL"; exit 0
+  if [ "$PUBLIC_OK" = "1" ]; then log "healthy $WEB_URL"; else log "healthy $WEB_URL (VM probe blind; ssh session alive)"; fi
+  exit 0
 fi
 
 # Cooldown: when only the public web leg fails (VM-side GET is unreliable and
