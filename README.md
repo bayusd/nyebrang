@@ -8,7 +8,7 @@ seconds, 1% fee, no PayPal wait.
 
 Built for the **Fiber Network Product Hackathon** ("Show Me the Use Case", CKBoost).
 
-**Live demo:** https://bayusd.github.io/nyebrang/ · **Demo video (122s):** https://github.com/bayusd/nyebrang/releases/download/demo-video-v1/nyebrang-demo.mp4
+**Live demo:** https://bayusd.github.io/nyebrang/ · **Demo video (122s):** https://bayusd.github.io/nyebrang/video.html
 
 Judge path: open the demo → "Demo store" shows Sari Surf Bali products with photos →
 tap **Pay** on any product → pay with the demo payer button (or the in-browser Fiber
