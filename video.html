@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nyebrang — demo video (CKBoost Fiber hackathon)</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; margin: 0; background: #faf7f1; color: #12211c; }
+  main { max-width: 960px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 1.6rem; margin: 8px 0 4px; }
+  .sub { color: #5b6b64; margin: 0 0 16px; }
+  video { width: 100%; border-radius: 12px; background: #000; box-shadow: 0 4px 24px rgba(18,33,28,.18); }
+  .card { background: #fff; border: 1px solid #e7e0d2; border-radius: 12px; padding: 16px 20px; margin-top: 16px; }
+  .card h2 { font-size: 1.05rem; margin: 0 0 8px; }
+  ul { margin: 6px 0 6px 18px; padding: 0; }
+  li { margin: 4px 0; }
+  a { color: #0b6e4f; }
+  .pill { display: inline-block; background: #0b6e4f; color: #fff; border-radius: 999px; padding: 2px 12px; font-size: .8rem; font-weight: 600; }
+  .pill.sim { background: #f59e0b; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Nyebrang — demo video</h1>
+  <p class="sub">Payment links for Indonesian sellers getting paid from abroad, settled in seconds on Fiber Network. CKB testnet demo — no real funds move.</p>
+  <video controls preload="metadata" poster="video-poster.jpg" src="nyebrang-demo-v2.mp4"></video>
+
+  <div class="card">
+    <h2>What the video shows</h2>
+    <ul>
+      <li>One complete user journey: Sari Surf Bali's storefront → a buyer pays → settlement on Fiber in seconds → digital delivery unlocks automatically.</li>
+      <li>Where Fiber is used: a real Fiber node in the browser (fiber-js WASM) opening a channel to our LSP; Fiber hold invoices holding a surf-lesson deposit until the seller confirms; our own fnn LSP node with public, explorer-verifiable channel funding transactions.</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2><span class="pill">Real</span> vs <span class="pill sim">Simulated</span></h2>
+    <ul>
+      <li><b>Real:</b> Fiber invoices, channels, hold-invoice settle/refund, browser-wallet channel open + pay, L1 withdrawals — all on CKB testnet, settled by our own node.</li>
+      <li><b>Simulated:</b> the one-click "demo payer" is our testnet node playing the buyer; "Sari Surf Bali" is a seeded demo store with a shared demo dashboard login; settlement asset in the demo is testnet CKB (RUSD stablecoin settlement and rupiah off-ramp are production/partner roadmap).</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>Try it yourself</h2>
+    <ul>
+      <li>Hosted demo: <a href="https://bayusd.github.io/nyebrang/">bayusd.github.io/nyebrang</a></li>
+      <li>Demo store: <a href="https://bayusd.github.io/nyebrang/#/s/sari-surf-bali">bayusd.github.io/nyebrang/#/s/sari-surf-bali</a></li>
+      <li>Source code: <a href="https://github.com/bayusd/nyebrang">github.com/bayusd/nyebrang</a></li>
+      <li>Business package: <a href="https://github.com/bayusd/nyebrang/blob/main/docs/BUSINESS.md">docs/BUSINESS.md</a> · Architecture: <a href="https://github.com/bayusd/nyebrang/blob/main/docs/ARCHITECTURE.md">docs/ARCHITECTURE.md</a></li>
+    </ul>
+  </div>
+</main>
+</body>
+</html>
